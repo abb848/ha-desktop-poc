@@ -17,6 +17,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(15);
 const PING_EVERY: Duration = Duration::from_secs(30);
 const PONG_TIMEOUT: Duration = Duration::from_secs(10);
+/// After a network change, a connection must answer a ping this fast or it is replaced.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 /// How often the wake-from-sleep check runs, and how late a tick must be to count as a wake.
 const WAKE_TICK: Duration = Duration::from_secs(2);
 const WAKE_GAP: Duration = Duration::from_secs(10);
@@ -57,6 +59,7 @@ enum Command {
     Ack(String),
     Call(Value, oneshot::Sender<Result<Value, String>>),
     Reconnect,
+    NetworkChanged,
 }
 
 /// Controls the connection task. Dropping the handle stops it.
@@ -73,6 +76,12 @@ impl Handle {
     /// Reconnect now (for example when the OS reports a network change).
     pub fn reconnect(&self) {
         let _ = self.tx.send(Command::Reconnect);
+    }
+
+    /// The OS reported a network change: check the connection at once (a ping that must be
+    /// answered within 3 s), or retry now if currently disconnected. A working connection is kept.
+    pub fn network_changed(&self) {
+        let _ = self.tx.send(Command::NetworkChanged);
     }
 
     /// Sends a WebSocket command (without `id`) and waits for its result.
@@ -144,6 +153,10 @@ async fn wait(delay: Duration, cmds: &mut mpsc::UnboundedReceiver<Command>) -> b
             cmd = cmds.recv() => match cmd {
                 None => return false,
                 Some(Command::Reconnect) => return true,
+                Some(Command::NetworkChanged) => {
+                    info!("network changed, retrying now");
+                    return true;
+                }
                 Some(Command::Call(_, reply)) => { let _ = reply.send(Err("not connected".into())); }
                 Some(Command::Ack(_)) => {} // HA resends unacked notifications.
             },
@@ -167,6 +180,10 @@ impl WakeDetector {
         self.last = now;
         gap > WAKE_GAP
     }
+}
+
+fn far_future() -> tokio::time::Instant {
+    tokio::time::Instant::now() + Duration::from_secs(86_400)
 }
 
 type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
@@ -295,6 +312,7 @@ async fn session(
 
     let mut pending: HashMap<u64, oneshot::Sender<Result<Value, String>>> = HashMap::new();
     let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + PING_EVERY, PING_EVERY);
+    // Outstanding ping: id and the time by which the pong must arrive.
     let mut ping_sent: Option<(u64, Instant)> = None;
     let mut wake = WakeDetector::new();
     let mut wake_tick = tokio::time::interval(WAKE_TICK);
@@ -338,6 +356,18 @@ async fn session(
             cmd = cmds.recv() => match cmd {
                 None => break Outcome::Stop,
                 Some(Command::Reconnect) => break Outcome::Retry { error: "reconnect requested".into(), was_up: true },
+                Some(Command::NetworkChanged) => {
+                    let deadline = Instant::now() + PROBE_TIMEOUT;
+                    match &mut ping_sent {
+                        Some((_, d)) => *d = (*d).min(deadline),
+                        None => {
+                            let id = next_id; next_id += 1;
+                            if let Err(e) = send_json(&mut ws, &json!({ "id": id, "type": "ping" })).await { break Outcome::Retry { error: e, was_up: true }; }
+                            ping_sent = Some((id, deadline));
+                        }
+                    }
+                    debug!("network changed, checking the connection");
+                }
                 Some(Command::Ack(nid)) => {
                     let id = next_id; next_id += 1;
                     let msg = json!({ "id": id, "type": "ha_desktop_poc/ack", "client_id": config.client_id, "notification_id": nid });
@@ -353,22 +383,20 @@ async fn session(
                 }
             },
             _ = ping.tick() => {
-                if let Some((_, at)) = ping_sent && at.elapsed() >= PONG_TIMEOUT {
-                    break Outcome::Retry { error: "no answer to ping".into(), was_up: true };
-                }
                 if ping_sent.is_none() {
                     let id = next_id; next_id += 1;
                     if let Err(e) = send_json(&mut ws, &json!({ "id": id, "type": "ping" })).await { break Outcome::Retry { error: e, was_up: true }; }
-                    ping_sent = Some((id, Instant::now()));
+                    ping_sent = Some((id, Instant::now() + PONG_TIMEOUT));
                 }
+            }
+            _ = tokio::time::sleep_until(ping_sent.map(|p| p.1.into()).unwrap_or_else(far_future)), if ping_sent.is_some() => {
+                info!("no answer to ping, reconnecting");
+                break Outcome::Retry { error: "no answer to ping".into(), was_up: true };
             }
             _ = wake_tick.tick() => {
                 if wake.woke() {
                     info!("wake from sleep detected, checking the connection");
                     break Outcome::Retry { error: "woke from sleep".into(), was_up: true };
-                }
-                if let Some((_, at)) = ping_sent && at.elapsed() >= PONG_TIMEOUT {
-                    break Outcome::Retry { error: "no answer to ping".into(), was_up: true };
                 }
             }
         }
@@ -468,6 +496,24 @@ mod tests {
         let _ws = handshake(&listener, false).await;
         assert!(matches!(next_event(&mut rx).await, Event::Connecting { .. }));
         assert!(matches!(next_event(&mut rx).await, Event::SignedOut(_)));
+    }
+
+    #[tokio::test]
+    async fn network_change_replaces_a_dead_connection_quickly() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let handle = spawn(config(port), tx);
+        // The fake HA accepts the session, then stops answering (like a dropped Wi-Fi link).
+        let _silent = handshake(&listener, true).await;
+        next_event(&mut rx).await;
+        assert!(matches!(next_event(&mut rx).await, Event::Connected { .. }));
+        let start = Instant::now();
+        handle.network_changed();
+        let ev = next_event(&mut rx).await;
+        assert!(matches!(ev, Event::Disconnected { .. }), "{ev:?}");
+        let took = start.elapsed();
+        assert!(took >= PROBE_TIMEOUT && took < PROBE_TIMEOUT + Duration::from_secs(1), "{took:?}");
     }
 
     #[tokio::test]

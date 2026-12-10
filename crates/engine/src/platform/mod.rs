@@ -1,6 +1,8 @@
 //! Platform-specific code. Keep it small and here, so other platforms (including macOS,
 //! which is not supported but must not be blocked) only need changes in this module.
 
+pub mod netwatch;
+
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]

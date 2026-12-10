@@ -54,6 +54,8 @@ enum Event {
     /// The native popup is on screen with these ids.
     NativePopupShown { ids: Vec<String>, created: bool },
     NativePopupAction(module_notifications::popup::PopupAction),
+    /// The OS reported a network change (debounced).
+    NetworkChanged,
 }
 
 struct Conn {
@@ -146,6 +148,15 @@ pub async fn run(mut listener: Listener, paths: Paths, args: Args) -> Result<()>
         Err(e) => warn!("native popup unavailable, using the ui process for popups: {e}"),
     }
     engine.restart_ha();
+    let net_events = engine.events.clone();
+    let mut net = platform::netwatch::watch();
+    tokio::spawn(async move {
+        while net.recv().await.is_some() {
+            if net_events.send(Event::NetworkChanged).is_err() {
+                break;
+            }
+        }
+    });
     let tray_events = engine.events.clone();
     engine.tray = crate::tray::spawn(move |a| drop(tray_events.send(Event::Tray(a))), engine.tray_status());
     *engine.tray_shown.borrow_mut() = Some(engine.tray_status());
@@ -200,6 +211,12 @@ impl Engine {
             }
             Event::Refresh => self.broadcast_state(),
             Event::PopupExpired(id) => self.dismiss_popup_item(&id),
+            Event::NetworkChanged => {
+                if let Some((_, h)) = &self.ha.handle {
+                    info!("network changed, checking the Home Assistant connection");
+                    h.network_changed();
+                }
+            }
             Event::NativePopupShown { ids, created } => self.on_popup_shown(ids, created),
             Event::NativePopupAction(action) => match action {
                 module_notifications::popup::PopupAction::Dismiss(id) => self.dismiss_popup_item(&id),
