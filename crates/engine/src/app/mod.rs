@@ -536,7 +536,12 @@ impl Engine {
 }
 
 /// Registers the app's identity for native notifications, with the app icon.
+/// The registration is per user and shared by all profiles, so test profiles leave it alone
+/// (otherwise it would point at an icon in a test folder that gets deleted).
 fn prepare_native_notifications(paths: &Paths) {
+    if ipc::profile().is_some() {
+        return;
+    }
     const ICON: &[u8] = include_bytes!("../../../ui/icons/128x128.png");
     let icon = paths.data_dir.join("icon.png");
     if let Err(e) = std::fs::write(&icon, ICON) {
