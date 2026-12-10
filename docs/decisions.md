@@ -96,3 +96,70 @@ Each entry: what, why, alternatives. Newest phase last.
 ### P0-10. Versions
 
 - **What:** Rust edition 2024, Tauri 2 (Tauri 3 is in alpha; the design says Tauri 2).
+
+## Phase 1 (integration)
+
+### P1-1. Who may use a `client_id`
+
+- **What:** a desktop belongs to the HA user who registered it and to the login (refresh token) of that
+  connection. Subscribe and ack must come from that login. Another login of the same user may register
+  again, which moves the desktop to the new login. Another user gets `unauthorized`.
+- **Why:** stops other users taking over a desktop, while allowing a fresh sign-in.
+- **Alternatives:** check only the user.
+
+### P1-2. Revoke, and how a revoked desktop comes back
+
+- **What:** the revoke button deletes the desktop's refresh token (HA then closes its connection) and marks
+  it revoked; the device stays. Logins that existed at revoke time get `revoked`. A login created after the
+  revoke clears it.
+- **Why:** the client picks its own `client_id`, so banning one adds no security. A fresh login needs the
+  password, which is what revoking is meant to force. "Revoke after 30 days" automations keep working
+  without manual unblocking.
+- **Alternatives:** a permanent ban with an unblock option.
+
+### P1-3. Deleting the device in HA
+
+- **What:** also deletes the desktop's token and marks the `client_id` removed. Older logins get
+  `device_removed`; a fresh login registers it as a new device.
+- **Why:** a deleted desktop must not quietly come back, and no orphaned login should remain.
+
+### P1-4. One time limit per notification, resend every 5 s
+
+- **What:** a notification lives at most the queue time (default 60 s, integration option) from creation,
+  whether queued or waiting for ack. Unacked notifications are resent 5 s after their last send and go back to
+  the queue on disconnect. The 50-item cap counts queued and unacked together.
+- **Why:** a late doorbell alert is worse than none (reasoning 2.13).
+
+### P1-5. Protocol details
+
+- `protocol_version` may be an integer or `"1.x"`; only the major part is checked. Unknown fields are accepted.
+- Register creates the entities' registry entries first, so its result has the real entity ids.
+- Ack returns `{"acknowledged": bool}` and can be repeated. Timestamps are ISO UTC with `Z`; title may be null.
+- A new subscribe replaces the old one. The server ends a subscription with an error (`revoked`,
+  `device_removed`, `not_loaded`).
+- The connected sensor has `registered_at` and `login_at` attributes for revoke automations; last active is
+  stored on disk.
+- Options apply without reloading, so connected desktops stay connected. Single instance via
+  `single_config_entry`.
+
+### P1-6. Distribution through the built-in Marketplace
+
+- **What:** HA 2026.11 replaced HACS with the built-in Marketplace (same `hacs.json` and validation). The
+  integration repo ships `hacs.json`, `version` and `issue_tracker` in the manifest, `translations/en.json`
+  (no `strings.json`, as for custom integrations), `brand/icon.png`, and CI running hassfest, the HACS action
+  and pytest. The HACS action needs GitHub topics on the repo.
+- **Why:** the Marketplace is how users install custom integrations now. Custom repositories need a GitHub
+  connection in the Marketplace.
+
+### P1-7. Tests on Windows
+
+- **What:** `pytest-homeassistant-custom-component` doesn't import on Windows, so the test `conftest.py`
+  stubs the Linux-only modules and allows sockets on 127.0.0.1. CI runs the tests on Linux as normal.
+
+### P1-8. Live acceptance on the demo instance
+
+- **Result:** installed through the Marketplace (custom repository, installed from the default branch since
+  there is no release yet), set up, and `scripts/test_client.py ... acceptance` passed 17 of 17 against HA
+  2026.12.1 at `http://192.168.2.181`: register, push (about 3 ms from the service call to the event at the
+  client), ack, resend after 5 s, queue across a disconnect, last active, and revoke (connection closed,
+  token removed, re-register rejected).
