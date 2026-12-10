@@ -242,22 +242,24 @@ def summary(samples, key="end_to_end_ms"):
     return {"n": len(xs), "median": round(statistics.median(xs), 1), "min": min(xs), "max": max(xs)}
 
 
+TEST_EVENT = "ha_desktop_poc_live_test_doorbell"
+
+
 def ensure_doorbell(ha: HA, entity):
-    """Creates the 'Test doorbell' helper and automation from the integration README (idempotent)."""
-    states = {s["entity_id"] for s in ha.get("/api/states")}
-    if "input_boolean.test_doorbell" not in states:
-        raise RuntimeError("input_boolean.test_doorbell missing: create the 'Test doorbell' helper first")
+    """The test's own doorbell automation, started by an event, sending to the test desktop.
+
+    It never touches the owner's "Test doorbell" automation (which targets their real desktop)."""
     automation = {
-        "alias": "Test doorbell to desktop",
-        "description": "HA Desktop POC stand-in for the doorbell",
-        "triggers": [{"trigger": "state", "entity_id": "input_boolean.test_doorbell", "to": "on"}],
+        "alias": "HA Desktop POC live test doorbell",
+        "description": "Created by scripts/live-phase2.py",
+        "triggers": [{"trigger": "event", "event_type": TEST_EVENT}],
         "actions": [
             {"action": "notify.send_message", "target": {"entity_id": entity}, "data": {"title": "Doorbell", "message": "Someone is at the front door"}},
-            {"action": "input_boolean.turn_off", "target": {"entity_id": "input_boolean.test_doorbell"}},
         ],
         "mode": "queued",
     }
-    ha.post("/api/config/automation/config/ha_desktop_poc_test_doorbell", automation, token=ha.token)
+    ha.post("/api/config/automation/config/ha_desktop_poc_live_test_doorbell", automation, token=ha.token)
+    time.sleep(1)
 
 
 # ---- the notifications plugin (built from ../ha-desktop-poc-notifications) ----
@@ -367,7 +369,7 @@ def main():
         for style, metric in (("native", "notification_native"), ("popup", "notification_custom")):
             plugin("style", style)
             before = len(metric_lines())
-            ha.call("input_boolean", "turn_on", {"entity_id": "input_boolean.test_doorbell"})
+            ha.post(f"/api/events/{TEST_EVENT}", {}, token=ha.token)
             m = wait_metric(metric, before)
             step(f"test doorbell automation shows a {style} notification", m is not None)
             time.sleep(3)
