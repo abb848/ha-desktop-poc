@@ -14,11 +14,20 @@ function el(tag, props = {}, children = []) {
   for (const [k, v] of Object.entries(props)) {
     if (k === "text") e.textContent = v;
     else if (k === "class") e.className = v;
-    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
     else e.setAttribute(k, v);
   }
   for (const c of children) e.appendChild(c);
   return e;
+}
+
+async function send(msg) {
+  try {
+    await invoke("engine_send", { msg });
+    return true;
+  } catch (e) {
+    showError(String(e));
+    return false;
+  }
 }
 
 function showError(message) {
@@ -27,14 +36,18 @@ function showError(message) {
 }
 $("error-close").addEventListener("click", () => ($("error").hidden = true));
 
+// Module pages built into the main window. Others get a placeholder.
+const modulePages = { notifications: "notifications" };
+
 function showPage(page, moduleId) {
   currentPage = moduleId ? `module:${moduleId}` : page;
+  const section = moduleId && modulePages[moduleId] ? modulePages[moduleId] : page;
   for (const s of document.querySelectorAll(".page")) s.hidden = true;
-  $(`page-${page}`).hidden = false;
+  $(`page-${section}`).hidden = false;
   for (const b of document.querySelectorAll(".nav-item")) {
     b.classList.toggle("active", (b.dataset.module ? `module:${b.dataset.module}` : b.dataset.page) === currentPage);
   }
-  if (moduleId && state) {
+  if (moduleId && !modulePages[moduleId] && state) {
     const m = state.modules.find((x) => x.id === moduleId);
     $("module-title").textContent = m ? m.name : moduleId;
     $("module-body").textContent = "This module's page is built in a later phase.";
@@ -66,11 +79,8 @@ function renderModules() {
     input.addEventListener("change", async () => {
       pendingModule.add(m.id);
       input.disabled = true;
-      try {
-        await invoke("set_module_enabled", { id: m.id, enabled: input.checked });
-      } catch (e) {
+      if (!(await send({ type: "set_module_enabled", id: m.id, enabled: input.checked }))) {
         pendingModule.delete(m.id);
-        showError(String(e));
         render();
       }
     });
@@ -83,6 +93,8 @@ function renderModules() {
     );
   }
 }
+
+// ---- settings ----
 
 let settingsDirty = false;
 for (const id of ["ha_url", "desktop_name", "start_with_os", "keep_ui_ready"]) {
@@ -111,23 +123,108 @@ $("settings-form").addEventListener("submit", async (ev) => {
     keep_ui_ready: $("keep_ui_ready").checked,
   };
   settingsDirty = false;
-  try {
-    await invoke("update_settings", { patch });
-  } catch (e) {
+  if (!(await send({ type: "update_settings", patch }))) {
     $("save").disabled = false;
     $("save-status").textContent = "";
-    showError(String(e));
   }
 });
 
+// ---- connection and sign-in ----
+
+const statusText = {
+  not_configured: ["", "Enter the Home Assistant address above and save it."],
+  signed_out: ["warn", "Not signed in."],
+  signed_out_by_ha: ["bad", "This desktop was signed out from Home Assistant."],
+  signing_in: ["warn", "Signing in…"],
+  connecting: ["warn", "Connecting…"],
+  connected: ["ok", "Connected."],
+  disconnected: ["warn", "Not connected."],
+  error: ["bad", "Stopped."],
+};
+
+function renderHa() {
+  const ha = state.ha;
+  const [cls, text] = statusText[ha.status] || ["", ha.status];
+  const lines = [text];
+  if (ha.detail && ha.detail !== text) lines.push(ha.detail);
+  if (ha.status === "connected") {
+    if (ha.device_name) lines.push(`Device in Home Assistant: ${ha.device_name}`);
+    if (ha.ha_version) lines.push(`Home Assistant ${ha.ha_version}`);
+  }
+  if (ha.method) lines.push(ha.method === "browser" ? "Signed in with the browser." : "Signed in with a long-lived token.");
+  if (ha.status === "signing_in" && ha.sign_in_url) lines.push(`If your browser didn't open, copy this address into it:\n${ha.sign_in_url}`);
+  $("ha-status").className = `status ${cls}`;
+  $("ha-status").textContent = lines.join("\n");
+
+  const signedIn = !!ha.method;
+  const signingIn = ha.status === "signing_in";
+  const haveUrl = !!state.settings.ha_url;
+  $("signin-browser").hidden = signedIn || signingIn;
+  $("signin-browser").disabled = !haveUrl;
+  $("signin-browser").textContent = ha.status === "signed_out_by_ha" ? "Sign in again" : "Sign in with browser";
+  $("signin-cancel").hidden = !signingIn;
+  $("signout").hidden = !signedIn;
+  $("token-box").hidden = signedIn || !haveUrl;
+}
+
+$("signin-browser").addEventListener("click", () => send({ type: "sign_in_browser" }));
+$("signin-cancel").addEventListener("click", () => send({ type: "cancel_sign_in" }));
+$("signout").addEventListener("click", () => send({ type: "sign_out" }));
+$("signin-token").addEventListener("click", async () => {
+  const token = $("token").value.trim();
+  if (!token) return;
+  if (await send({ type: "sign_in_token", token })) {
+    $("token").value = "";
+    $("token-box").open = false;
+  }
+});
+
+// ---- notifications page ----
+
+function renderNotifications() {
+  const n = state.notifications;
+  const entity = state.ha.notify_entity;
+  $("notify-target").textContent = entity
+    ? `Send notifications to this desktop with the notify.send_message action on ${entity}.`
+    : "Connect to Home Assistant to receive notifications.";
+  for (const r of document.querySelectorAll("input[name=style]")) r.checked = r.value === n.style;
+  $("popup_take_focus").checked = n.popup_take_focus;
+  $("popup_always_on_top").checked = n.popup_always_on_top;
+  $("popup-options").hidden = n.style !== "custom";
+  $("pause-status").textContent = n.paused ? `Paused ${n.paused}. Notifications are received but not shown.` : "Not paused.";
+  $("resume").hidden = !n.paused;
+  for (const b of document.querySelectorAll("button.pause")) b.hidden = !!n.paused;
+
+  const list = $("recent");
+  list.replaceChildren();
+  if (!n.recent.length) list.appendChild(el("li", { class: "muted", text: "Nothing received yet." }));
+  for (const r of n.recent) {
+    list.appendChild(
+      el("li", {}, [
+        el("div", { class: "head" }, [el("span", { class: "t", text: r.title || "" }), el("span", { class: "tag", text: `${r.received} · ${r.outcome}` })]),
+        el("div", { class: "msg", text: r.message }),
+      ]),
+    );
+  }
+}
+
+for (const r of document.querySelectorAll("input[name=style]")) {
+  r.addEventListener("change", () => send({ type: "update_notifications", patch: { style: r.value } }));
+}
+for (const id of ["popup_take_focus", "popup_always_on_top"]) {
+  $(id).addEventListener("change", () => send({ type: "update_notifications", patch: { [id]: $(id).checked } }));
+}
+for (const b of document.querySelectorAll("button.pause")) {
+  b.addEventListener("click", () => send({ type: "pause_notifications", pause: b.dataset.pause }));
+}
+$("resume").addEventListener("click", () => send({ type: "resume_notifications" }));
+$("test-notification").addEventListener("click", () => send({ type: "test_notification" }));
+
+// ---- quit and rendering ----
+
 $("quit").addEventListener("click", async () => {
   $("quit").disabled = true;
-  try {
-    await invoke("quit");
-  } catch (e) {
-    $("quit").disabled = false;
-    showError(String(e));
-  }
+  if (!(await send({ type: "quit" }))) $("quit").disabled = false;
 });
 
 function render() {
@@ -135,8 +232,11 @@ function render() {
   renderNav();
   renderModules();
   renderSettings();
-  if (currentPage === "loading") showPage("modules");
-  else if (currentPage.startsWith("module:")) {
+  renderHa();
+  renderNotifications();
+  if (currentPage === "loading") {
+    showPage(state.ha.status === "connected" ? "modules" : "settings");
+  } else if (currentPage.startsWith("module:")) {
     const id = currentPage.slice(7);
     if (state.modules.some((m) => m.id === id && m.enabled)) showPage("module", id);
     else showPage("modules");

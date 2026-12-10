@@ -20,8 +20,8 @@ Related repos:
 |---|---|---|
 | 0 | Skeleton: engine and ui processes, IPC, single instance, main window, measurements | done |
 | 1 | Home Assistant integration (separate repo) | done |
-| 2 | HA connection, login, notifications module | next |
-| 3 | HA UI module | |
+| 2 | HA connection, browser sign-in, notifications module (native and custom popup) | done |
+| 3 | HA UI module | next |
 | 4 | Plugin API (WIT) and Wasm plugin host | |
 | 5 | Plugin install from GitHub, Python demo plugin | |
 | 6 | Linux check and write-up | |
@@ -69,6 +69,7 @@ Files (Windows paths; Linux uses the XDG equivalents):
 - Settings: `%APPDATA%\abb848\HA Desktop POC\config\settings.json`
 - Log: `%LOCALAPPDATA%\abb848\HA Desktop POC\data\logs\engine.log`
 - Timing records: `%LOCALAPPDATA%\abb848\HA Desktop POC\data\metrics.jsonl`
+- Saved login: `%APPDATA%\abb848\HA Desktop POC\config\login.dat` (encrypted with DPAPI on Windows, mode 0600 elsewhere)
 
 ## Tests and measurements
 
@@ -76,4 +77,6 @@ Files (Windows paths; Linux uses the XDG equivalents):
 cargo test --workspace
 cargo clippy --workspace --all-targets
 cargo build --release; .\scripts\measure-phase0.ps1 -Runs 5
+# Phase 2, against a real HA with the integration set up (admin account for the script's own calls):
+python scripts\live-phase2.py --url http://192.168.2.181 --username <user> --password <password>
 ```

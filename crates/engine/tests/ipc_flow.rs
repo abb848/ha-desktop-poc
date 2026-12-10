@@ -62,6 +62,17 @@ async fn next_state(r: &mut Reader) -> ipc::AppState {
     }
 }
 
+/// Skips state updates until one matches.
+async fn state_where(r: &mut Reader, pred: impl Fn(&ipc::AppState) -> bool) -> ipc::AppState {
+    for _ in 0..10 {
+        let s = next_state(r).await;
+        if pred(&s) {
+            return s;
+        }
+    }
+    panic!("expected state not received");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn ui_session_settings_modules_and_quit() {
     let profile = format!("itest{}", std::process::id());
@@ -87,16 +98,30 @@ async fn ui_session_settings_modules_and_quit() {
 
     let patch = SettingsPatch { ha_url: Some("http://192.168.2.181/".into()), ..Default::default() };
     w.send(&UiToEngine::UpdateSettings { patch }).await.unwrap();
-    assert_eq!(next_state(&mut r).await.settings.ha_url.as_deref(), Some("http://192.168.2.181"));
+    let s = state_where(&mut r, |s| s.ha.status == ipc::HaStatus::SignedOut).await;
+    assert_eq!(s.settings.ha_url.as_deref(), Some("http://192.168.2.181"));
+    assert_eq!(s.ha.status, ipc::HaStatus::SignedOut);
 
     w.send(&UiToEngine::SetModuleEnabled { id: "ha-ui".into(), enabled: false }).await.unwrap();
-    let s = next_state(&mut r).await;
-    assert!(!s.modules.iter().find(|m| m.id == "ha-ui").unwrap().enabled);
+    state_where(&mut r, |s| !s.modules.iter().find(|m| m.id == "ha-ui").unwrap().enabled).await;
+
+    // Pausing notifications is saved; a local test notification is not shown while paused.
+    w.send(&UiToEngine::PauseNotifications { pause: ipc::PauseChoice::UntilResumed }).await.unwrap();
+    state_where(&mut r, |s| s.notifications.paused.is_some()).await;
+    w.send(&UiToEngine::TestNotification).await.unwrap();
+    let s = state_where(&mut r, |s| !s.notifications.recent.is_empty()).await;
+    assert_eq!(s.notifications.recent[0].outcome, "paused");
 
     // A second launch reaches the running engine (single instance); --quit stops it.
     let status = Command::new(EXE).arg("--quit").env(ipc::PROFILE_ENV, &profile).stderr(Stdio::null()).status().unwrap();
     assert!(status.success());
-    assert!(matches!(next(&mut r).await, EngineToUi::Shutdown));
+    loop {
+        match next(&mut r).await {
+            EngineToUi::Shutdown => break,
+            EngineToUi::State(_) => continue,
+            other => panic!("expected shutdown, got {other:?}"),
+        }
+    }
     let exited = (0..100).any(|_| {
         std::thread::sleep(Duration::from_millis(50));
         engine.0.try_wait().unwrap().is_some()

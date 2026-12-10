@@ -18,6 +18,7 @@ pub struct Settings {
     pub keep_ui_ready: bool,
     /// Module id -> enabled. Missing entries use the module's default.
     pub modules: BTreeMap<String, bool>,
+    pub notifications: module_notifications::NotificationSettings,
 }
 
 impl Default for Settings {
@@ -29,6 +30,7 @@ impl Default for Settings {
             start_with_os: false,
             keep_ui_ready: false,
             modules: BTreeMap::new(),
+            notifications: Default::default(),
         }
     }
 }

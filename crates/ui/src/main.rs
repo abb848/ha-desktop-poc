@@ -7,13 +7,20 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
-use ipc::{AppState, EngineToUi, PROTOCOL_VERSION, Role, SettingsPatch, UiToEngine};
-use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use ipc::{AppState, EngineToUi, PROTOCOL_VERSION, PopupView, Role, UiToEngine};
+use tauri::{
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, RunEvent, UserAttentionType, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder, WindowEvent,
+};
 use tokio::sync::mpsc;
 
 const MAIN: &str = "main";
-/// If the page hasn't reported ready by then, show the window anyway.
+const POPUP: &str = "popup";
+/// If a page hasn't reported ready by then, show its window anyway.
 const SHOW_FALLBACK: Duration = Duration::from_secs(3);
+const POPUP_WIDTH: f64 = 380.0;
+const POPUP_MAX_HEIGHT: f64 = 560.0;
+const POPUP_MARGIN: f64 = 12.0;
 
 #[cfg(windows)]
 const ENGINE_EXE: &str = "ha-desktop-poc.exe";
@@ -23,17 +30,26 @@ const ENGINE_EXE: &str = "ha-desktop-poc";
 struct Shared {
     to_engine: mpsc::UnboundedSender<UiToEngine>,
     state: Mutex<Option<AppState>>,
-    main: Mutex<MainWindow>,
+    main: Mutex<PageWindow>,
+    popup: Mutex<PopupState>,
 }
 
 #[derive(Default)]
-struct MainWindow {
-    /// The page in the main window has loaded and painted.
+struct PageWindow {
+    /// The page in the window has loaded and rendered.
     ready: bool,
     /// Show the window as soon as the page is ready.
     show_pending: bool,
     /// The pending show had to create the window.
     created_for_show: bool,
+}
+
+#[derive(Default)]
+struct PopupState {
+    view: Option<PopupView>,
+    page_ready: bool,
+    /// The window was created for the current content (cold).
+    created: bool,
 }
 
 impl Shared {
@@ -60,14 +76,13 @@ fn main() {
 
     let (to_engine, from_ui) = mpsc::unbounded_channel();
     let app = tauri::Builder::default()
-        .manage(Shared { to_engine, state: Mutex::new(None), main: Mutex::new(MainWindow::default()) })
-        .invoke_handler(tauri::generate_handler![
-            frontend_ready,
-            get_state,
-            set_module_enabled,
-            update_settings,
-            quit
-        ])
+        .manage(Shared {
+            to_engine,
+            state: Mutex::new(None),
+            main: Mutex::new(PageWindow::default()),
+            popup: Mutex::new(PopupState::default()),
+        })
+        .invoke_handler(tauri::generate_handler![frontend_ready, get_state, engine_send, get_popup, popup_rendered])
         .setup(move |app| {
             tauri::async_runtime::spawn(engine_link(app.handle().clone(), from_ui));
             Ok(())
@@ -80,7 +95,11 @@ fn main() {
                 }
             }
             WindowEvent::Destroyed if window.label() == MAIN => {
-                *window.state::<Shared>().main.lock().unwrap() = MainWindow::default();
+                *window.state::<Shared>().main.lock().unwrap() = PageWindow::default();
+            }
+            WindowEvent::Destroyed if window.label() == POPUP => {
+                let shared = window.state::<Shared>();
+                shared.popup.lock().unwrap().page_ready = false;
             }
             _ => {}
         })
@@ -147,27 +166,33 @@ fn on_engine_message(app: &AppHandle, msg: EngineToUi) -> bool {
         EngineToUi::State(state) => {
             let was_keep_ready = shared.keep_ui_ready();
             let keep_ready = state.settings.keep_ui_ready;
-            let _ = app.emit("engine://state", &state);
+            let _ = app.emit_to(MAIN, "engine://state", &state);
             *shared.state.lock().unwrap() = Some(state);
-            let visible = app.get_webview_window(MAIN).is_some_and(|w| w.is_visible().unwrap_or(false));
+            let visible = app.webview_windows().values().any(|w| w.is_visible().unwrap_or(false));
             if was_keep_ready && !keep_ready && !visible {
                 // "Keep UI ready" switched off while nothing is shown.
                 return false;
             }
         }
         EngineToUi::ShowMainWindow => show_main(app),
-        EngineToUi::PreloadMainWindow => {
+        EngineToUi::PreloadWindows => {
             if let Err(e) = main_window(app) {
                 eprintln!("preloading the main window failed: {e}");
             }
+            if let Err(e) = popup_window(app, false) {
+                eprintln!("preloading the popup failed: {e}");
+            }
         }
+        EngineToUi::Popup(view) => update_popup(app, view),
         EngineToUi::Error { context, message } => {
-            let _ = app.emit("engine://error", serde_json::json!({ "context": context, "message": message }));
+            let _ = app.emit_to(MAIN, "engine://error", serde_json::json!({ "context": context, "message": message }));
         }
         EngineToUi::Shutdown => return false,
     }
     true
 }
+
+// ---- main window ----
 
 /// Returns the main window, creating it hidden if needed.
 fn main_window(app: &AppHandle) -> tauri::Result<(WebviewWindow, bool)> {
@@ -192,7 +217,7 @@ fn show_main(app: &AppHandle) {
     let mut main = shared.main.lock().unwrap();
     if main.ready {
         drop(main);
-        reveal(&window);
+        reveal(&window, true);
         let _ = shared.send(UiToEngine::WindowShown { cold: false });
         return;
     }
@@ -209,21 +234,88 @@ fn show_main(app: &AppHandle) {
         };
         if pending && let Some(w) = app.get_webview_window(MAIN) {
             eprintln!("main window page did not report ready, showing it anyway");
-            reveal(&w);
+            reveal(&w, true);
             let _ = shared.send(UiToEngine::WindowShown { cold });
         }
     });
 }
 
-fn reveal(window: &WebviewWindow) {
+fn reveal(window: &WebviewWindow, focus: bool) {
     let _ = window.unminimize();
     let _ = window.show();
-    let _ = window.set_focus();
+    if focus {
+        let _ = window.set_focus();
+    }
 }
 
-// ---- commands called by the page ----
+// ---- custom notification popup (option A) ----
 
-/// The page has loaded and painted its first frame.
+/// Returns the popup window, creating it hidden if needed.
+fn popup_window(app: &AppHandle, take_focus: bool) -> tauri::Result<(WebviewWindow, bool)> {
+    if let Some(w) = app.get_webview_window(POPUP) {
+        return Ok((w, false));
+    }
+    let w = WebviewWindowBuilder::new(app, POPUP, WebviewUrl::App("popup.html".into()))
+        .title("HA Desktop notifications")
+        .inner_size(POPUP_WIDTH, 160.0)
+        .decorations(false)
+        .resizable(false)
+        .maximizable(false)
+        .minimizable(false)
+        .skip_taskbar(false)
+        .focused(take_focus)
+        .visible(false)
+        .build()?;
+    Ok((w, true))
+}
+
+fn update_popup(app: &AppHandle, view: PopupView) {
+    let shared = app.state::<Shared>();
+    if view.items.is_empty() {
+        shared.popup.lock().unwrap().view = None;
+        if let Some(w) = app.get_webview_window(POPUP) {
+            if shared.keep_ui_ready() {
+                let _ = w.hide();
+                let _ = app.emit_to(POPUP, "engine://popup", &view);
+            } else {
+                let _ = w.close();
+            }
+        }
+        return;
+    }
+    let (window, created) = match popup_window(app, view.take_focus) {
+        Ok(w) => w,
+        Err(e) => return eprintln!("creating the popup failed: {e}"),
+    };
+    let _ = window.set_always_on_top(view.always_on_top);
+    let mut p = shared.popup.lock().unwrap();
+    p.created |= created;
+    p.view = Some(view.clone());
+    let ready = p.page_ready;
+    drop(p);
+    if ready {
+        let _ = app.emit_to(POPUP, "engine://popup", &view);
+    }
+    // Otherwise the page pulls it with `get_popup` when it loads.
+}
+
+/// Bottom-right corner of the primary monitor's work area.
+fn place_popup(app: &AppHandle, window: &WebviewWindow, css_height: f64) {
+    let Ok(Some(monitor)) = app.primary_monitor() else { return };
+    let scale = monitor.scale_factor();
+    let height = css_height.clamp(80.0, POPUP_MAX_HEIGHT);
+    let size = PhysicalSize::new((POPUP_WIDTH * scale) as u32, (height * scale) as u32);
+    let area = monitor.work_area();
+    let margin = (POPUP_MARGIN * scale) as i32;
+    let x = area.position.x + area.size.width as i32 - size.width as i32 - margin;
+    let y = area.position.y + area.size.height as i32 - size.height as i32 - margin;
+    let _ = window.set_size(size);
+    let _ = window.set_position(PhysicalPosition::new(x, y));
+}
+
+// ---- commands called by the pages ----
+
+/// The main window's page has loaded and rendered.
 #[tauri::command]
 fn frontend_ready(window: WebviewWindow, shared: tauri::State<'_, Shared>) {
     if window.label() != MAIN {
@@ -234,7 +326,7 @@ fn frontend_ready(window: WebviewWindow, shared: tauri::State<'_, Shared>) {
     if std::mem::take(&mut main.show_pending) {
         let cold = std::mem::take(&mut main.created_for_show);
         drop(main);
-        reveal(&window);
+        reveal(&window, true);
         let _ = shared.send(UiToEngine::WindowShown { cold });
     }
 }
@@ -244,17 +336,61 @@ fn get_state(shared: tauri::State<'_, Shared>) -> Option<AppState> {
     shared.state.lock().unwrap().clone()
 }
 
+/// Forwards a request from a page to the engine. Each window may only send its own kinds.
 #[tauri::command]
-fn set_module_enabled(id: String, enabled: bool, shared: tauri::State<'_, Shared>) -> Result<(), String> {
-    shared.send(UiToEngine::SetModuleEnabled { id, enabled })
+fn engine_send(window: WebviewWindow, msg: UiToEngine, shared: tauri::State<'_, Shared>) -> Result<(), String> {
+    let allowed = match window.label() {
+        MAIN => matches!(
+            msg,
+            UiToEngine::GetState
+                | UiToEngine::SetModuleEnabled { .. }
+                | UiToEngine::UpdateSettings { .. }
+                | UiToEngine::SignInBrowser
+                | UiToEngine::SignInToken { .. }
+                | UiToEngine::CancelSignIn
+                | UiToEngine::SignOut
+                | UiToEngine::UpdateNotifications { .. }
+                | UiToEngine::PauseNotifications { .. }
+                | UiToEngine::ResumeNotifications
+                | UiToEngine::TestNotification
+                | UiToEngine::Quit
+        ),
+        POPUP => matches!(msg, UiToEngine::DismissPopupItem { .. } | UiToEngine::ClearPopup),
+        _ => false,
+    };
+    if !allowed {
+        return Err("not allowed from this window".into());
+    }
+    shared.send(msg)
 }
 
+/// The popup page loaded: give it the current content.
 #[tauri::command]
-fn update_settings(patch: SettingsPatch, shared: tauri::State<'_, Shared>) -> Result<(), String> {
-    shared.send(UiToEngine::UpdateSettings { patch })
+fn get_popup(window: WebviewWindow, shared: tauri::State<'_, Shared>) -> Option<PopupView> {
+    if window.label() != POPUP {
+        return None;
+    }
+    let mut p = shared.popup.lock().unwrap();
+    p.page_ready = true;
+    p.view.clone()
 }
 
+/// The popup page rendered `ids` and needs `height` CSS pixels: size, place and show it.
 #[tauri::command]
-fn quit(shared: tauri::State<'_, Shared>) -> Result<(), String> {
-    shared.send(UiToEngine::Quit)
+fn popup_rendered(app: AppHandle, window: WebviewWindow, ids: Vec<String>, height: f64, shared: tauri::State<'_, Shared>) {
+    if window.label() != POPUP {
+        return;
+    }
+    let (take_focus, cold) = {
+        let mut p = shared.popup.lock().unwrap();
+        let Some(view) = p.view.as_ref() else { return };
+        (view.take_focus, std::mem::take(&mut p.created))
+    };
+    place_popup(&app, &window, height);
+    let was_visible = window.is_visible().unwrap_or(false);
+    reveal(&window, take_focus);
+    if !was_visible {
+        let _ = window.request_user_attention(Some(UserAttentionType::Informational));
+    }
+    let _ = shared.send(UiToEngine::PopupShown { ids, cold });
 }

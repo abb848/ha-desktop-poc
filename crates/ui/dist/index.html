@@ -41,21 +41,59 @@
           <input id="ha_url" type="text" placeholder="http://homeassistant.local:8123" autocomplete="off">
         </label>
         <p class="hint">Plain http:// on your LAN or VPN. HTTPS is not supported in the POC.</p>
-        <label>Sign in
-          <span class="muted">Available in phase 2.</span>
-        </label>
         <label>Desktop name
           <input id="desktop_name" type="text" maxlength="64">
         </label>
         <label class="row"><input id="start_with_os" type="checkbox"> Start with the OS</label>
         <label class="row"><input id="keep_ui_ready" type="checkbox"> Keep UI ready in the background
-          <span class="hint">Faster windows and popups, uses more memory.</span></label>
+          <span class="hint">Faster windows and popups, uses about 90 MB more memory.</span></label>
         <div class="row">
           <button type="submit" id="save">Save</button>
           <span id="save-status" class="muted"></span>
         </div>
       </form>
+
+      <h2>Home Assistant connection</h2>
+      <div id="ha-status" class="status"></div>
+      <div id="signin-actions" class="row">
+        <button id="signin-browser" type="button" class="primary">Sign in with browser</button>
+        <button id="signin-cancel" type="button" hidden>Cancel sign-in</button>
+        <button id="signout" type="button" hidden>Sign out</button>
+      </div>
+      <details id="token-box">
+        <summary>Use a long-lived access token instead</summary>
+        <p class="hint">Create one in Home Assistant under your profile, Security tab.</p>
+        <div class="row">
+          <input id="token" type="password" autocomplete="off" placeholder="Paste token">
+          <button id="signin-token" type="button">Use token</button>
+        </div>
+      </details>
       <p class="muted small" id="about"></p>
+    </section>
+
+    <section id="page-notifications" class="page" hidden>
+      <h1>Notifications</h1>
+      <p class="muted" id="notify-target"></p>
+      <h2>Style</h2>
+      <label class="row"><input type="radio" name="style" value="native"> Native (Windows notifications)</label>
+      <label class="row"><input type="radio" name="style" value="custom"> Custom popup (separate from other apps)</label>
+      <div id="popup-options" class="indent">
+        <label class="row"><input id="popup_take_focus" type="checkbox"> Popup takes focus</label>
+        <label class="row"><input id="popup_always_on_top" type="checkbox"> Popup always on top</label>
+      </div>
+      <div class="row"><button id="test-notification" type="button">Show a test notification</button></div>
+
+      <h2>Pause</h2>
+      <p id="pause-status" class="muted"></p>
+      <div class="row">
+        <button type="button" class="pause" data-pause="one_hour">1 hour</button>
+        <button type="button" class="pause" data-pause="until_tomorrow">Until tomorrow</button>
+        <button type="button" class="pause" data-pause="until_resumed">Until I resume</button>
+        <button type="button" id="resume" hidden>Resume</button>
+      </div>
+
+      <h2>Recent</h2>
+      <ul id="recent" class="recent"></ul>
     </section>
 
     <section id="page-module" class="page" hidden>

@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main-window",
-  "description": "Permissions for the main window. App commands are defined in src/main.rs.",
-  "windows": ["main"],
-  "permissions": ["core:default"]
+  "description": "Permissions for the app's windows. App commands are defined in src/main.rs and check the window label.",
+  "windows": ["main", "popup"],
+  "permissions": ["core:default", "core:window:allow-start-dragging"]
 }

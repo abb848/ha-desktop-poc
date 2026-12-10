@@ -171,3 +171,78 @@ Each entry: what, why, alternatives. Newest phase last.
 - **Deleting the device** also deletes its login; a fresh sign-in registers a new device, named after the
   desktop name setting (default: the computer name).
 - **Integration release:** parked until everything is tested. Installed from the default branch until then.
+
+## Phase 2
+
+### P2-1. Login method: browser sign-in works (open decision 4)
+
+- **What:** method 1 from design 6.2. The engine listens on `127.0.0.1:<random port>`, opens the default browser at
+  HA's `/auth/authorize` with `client_id=http://127.0.0.1:<port>/`, `redirect_uri=http://127.0.0.1:<port>/callback`
+  and PKCE (S256), and exchanges the code for tokens. The token paste stays as the fallback. Sign-in through the HA
+  UI module (method 2) is not needed.
+- **Why it works:** HA accepts a redirect URI on the same scheme, host and port as the client id (loopback
+  addresses are allowed), and HA 2026.12 supports PKCE for native apps (RFC 8252). Checked on HA 2026.12.1 with
+  the API and with a real browser on HA's sign-in page, which shows "You're about to give http://127.0.0.1:<port>/
+  access". HA requires the same client id for refreshing, so it is saved with the refresh token.
+- **Note:** the HA sign-in page shows the loopback address as the app name. A nicer name would need an
+  `https://` client id with app metadata, which is post-POC.
+- **Alternatives:** a fixed loopback port (fails when the port is taken); the HA UI module's webview.
+
+### P2-2. Revoked or rejected login
+
+- **What:** if HA rejects the credentials (`auth_invalid`, `invalid_grant` on refresh, or `revoked`,
+  `device_removed`, `unauthorized` from the integration), the engine stops reconnecting, deletes the saved login,
+  shows "This desktop was signed out from Home Assistant" with "Sign in again", and shows a native notification
+  saying so. A login that is rejected before it ever connected (wrong token) shows "Home Assistant rejected the
+  sign-in" instead.
+- **Why:** design 6.2. The notification is there because notifications-only users may not open the window for days.
+
+### P2-3. Reconnect, wake from sleep, network changes
+
+- **What:** backoff 1, 2, 4 ... 60 s with +/-20 % jitter, reset after a connection succeeded. Ping every 30 s; no
+  pong within 10 s means reconnect. Wake from sleep is detected by the wall clock jumping ahead of a 2 s tick, which
+  triggers an immediate reconnect, also while waiting to retry.
+- **Not done:** OS network-change events (Windows `NotifyAddrChange`, NetworkManager on Linux). The ping covers dead
+  connections within 40 s and the wake check covers sleep. Can be added if needed.
+- **Tested:** unit tests with a fake HA (drop, reconnect, revoke); live HA restart reconnected in 21 s.
+
+### P2-4. Changing settings while signed in
+
+- A new HA address signs out (the login belongs to the old server; its refresh token is deleted there).
+- A new desktop name reconnects and registers again; a rename done in HA still wins.
+- Switching the notifications module off reconnects without the notification subscription, so HA queues and then
+  drops notifications for this desktop as for an offline one.
+
+### P2-5. Notifications module
+
+- **What:** every notification is acked, including duplicates (HA resends until acked) and paused ones. Ids are
+  de-duplicated (last 1000). Title and message are cleaned of control characters, capped (200 and 4000 characters)
+  and rendered as plain text. A missing title shows "Home Assistant". The last 20 notifications are listed on the
+  module page with what happened to them (in memory only).
+- **Pause:** 1 hour, until tomorrow (the next local midnight), until resumed. Saved in settings, so it survives
+  restarts.
+- **Native on Windows:** WinRT toasts via `tauri-winrt-notification`, with the app's own AppUserModelID registered
+  under `HKCU\Software\Classes\AppUserModelId` (display name "HA Desktop" and icon), so toasts are not attributed to
+  another app. Linux uses the D-Bus notification service (`notify-rust`).
+- **Test button** on the module page shows a local notification in the current style without HA.
+
+### P2-6. Custom popup (option A, open decision 2)
+
+- **What:** the engine starts the ui process, which creates a frameless popup window (380 px wide, height from its
+  content up to 560 px) at the bottom right of the primary monitor's work area. It doesn't take focus and isn't
+  always on top unless those settings are on, and it flashes the taskbar entry when it appears. Notifications stack,
+  newest first, each with a close button, plus "Clear all"; long messages are cut to 3 lines with "Show more". The
+  engine owns the list, so it survives the ui process restarting. When the list is empty the popup closes, and the
+  ui process exits if nothing else is shown.
+- **Result:** 460 ms median with the ui cold, under the 500 ms limit, so option B is not built.
+- **"Keep UI ready"** now preloads both the main window and the popup hidden (94 MB).
+
+### P2-7. Control messages from any local client of the same user
+
+- **What:** the engine accepts control messages (settings, sign-in, notification settings) from any connection
+  that passed the IPC checks, not only from the ui process. Messages that report what the ui drew (`WindowShown`,
+  `PopupShown`) still come only from the ui.
+- **Why:** the pipe already admits only the local user, who could also connect as "ui", so the restriction added no
+  security. This lets the live test script drive the engine.
+- **Test hook:** `HA_DESKTOP_POC_NO_BROWSER=1` stops the engine opening the browser at sign-in; the sign-in address is
+  in the state (and shown in the settings page) so a test, or a user whose browser didn't open, can use it.

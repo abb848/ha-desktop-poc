@@ -1,8 +1,11 @@
 //! Engine event loop: IPC connections, settings, module states and the ui process.
 
+mod ha;
+mod notify;
+
 use std::collections::HashMap;
 use std::process::ExitStatus;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Result;
 use ipc::{AppState, BoxStream, EngineInfo, EngineToUi, Listener, PROTOCOL_VERSION, Role, UiToEngine};
@@ -12,6 +15,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tracing::{debug, error, info, warn};
 
+use crate::credentials::CredentialStore;
 use crate::paths::Paths;
 use crate::settings::{SettingsStore, apply_patch};
 use crate::{Args, metrics, modules, platform};
@@ -37,6 +41,13 @@ enum Event {
     Closed(ConnId),
     UiExited { generation: u64, status: Option<ExitStatus> },
     UiConnectTimeout { generation: u64 },
+    Ha { generation: u64, ev: ha_client::Event },
+    RetryHa { generation: u64 },
+    SignInDone(Result<ha_client::Credentials, String>),
+    SignInUrl(String),
+    NativeShown { id: String, received_at: SystemTime, shown_at: SystemTime, result: Result<(), String>, from_ha: bool },
+    /// Something time-based changed (for example a pause ended): resend the state.
+    Refresh,
 }
 
 struct Conn {
@@ -70,11 +81,20 @@ struct Engine {
     ui: Option<UiProcess>,
     ui_generation: u64,
     pending_show: Option<PendingShow>,
+    creds_store: CredentialStore,
+    ha: ha::HaState,
+    notify: notify::NotifyState,
 }
 
 pub async fn run(mut listener: Listener, paths: Paths, args: Args) -> Result<()> {
     let settings = SettingsStore::load(&paths.settings_file())?;
     info!(client_id = %settings.current.client_id, "settings loaded");
+    let creds_store = CredentialStore::new(&paths.config_dir);
+    let creds = creds_store.load().unwrap_or_else(|e| {
+        warn!("saved login could not be read, signing in is needed: {e}");
+        None
+    });
+    prepare_native_notifications(&paths);
     let (events, mut rx) = mpsc::unbounded_channel();
 
     let accept_tx = events.clone();
@@ -103,7 +123,11 @@ pub async fn run(mut listener: Listener, paths: Paths, args: Args) -> Result<()>
         ui: None,
         ui_generation: 0,
         pending_show: None,
+        creds_store,
+        ha: ha::HaState::new(creds),
+        notify: notify::NotifyState::new(),
     };
+    engine.restart_ha();
 
     if !args.background {
         engine.request_show();
@@ -135,6 +159,19 @@ impl Engine {
             Event::Msg(id, msg) => return self.on_msg(id, msg),
             Event::Closed(id) => self.drop_conn(id),
             Event::UiExited { generation, status } => self.on_ui_exited(generation, status),
+            Event::Ha { generation, ev } => self.on_ha_event(generation, ev),
+            Event::RetryHa { generation } => self.retry_ha(generation),
+            Event::SignInDone(result) => self.on_sign_in_done(result),
+            Event::SignInUrl(url) => {
+                if self.ha.sign_in.is_some() {
+                    self.ha.view.sign_in_url = Some(url);
+                    self.broadcast_state();
+                }
+            }
+            Event::NativeShown { id, received_at, shown_at, result, from_ha } => {
+                self.on_native_shown(id, received_at, shown_at, result, from_ha)
+            }
+            Event::Refresh => self.broadcast_state(),
             Event::UiConnectTimeout { generation } => {
                 if let Some(ui) = &mut self.ui
                     && ui.generation == generation
@@ -271,10 +308,14 @@ impl Engine {
         self.send(id, EngineToUi::Welcome { protocol_version: PROTOCOL_VERSION, engine_pid: std::process::id() });
         if role == Role::Ui {
             self.send(id, EngineToUi::State(self.state()));
+            if self.settings.current.keep_ui_ready {
+                self.send(id, EngineToUi::PreloadWindows);
+            }
+            if !self.notify.popup.is_empty() {
+                self.send(id, EngineToUi::Popup(self.popup_view()));
+            }
             if self.pending_show.is_some() {
                 self.send(id, EngineToUi::ShowMainWindow);
-            } else if self.settings.current.keep_ui_ready {
-                self.send(id, EngineToUi::PreloadMainWindow);
             }
         }
     }
@@ -304,16 +345,32 @@ impl Engine {
                     );
                 }
             }
-            UiToEngine::SetModuleEnabled { id: module, enabled } if role == Some(Role::Ui) => {
+            UiToEngine::SetModuleEnabled { id: module, enabled } => {
                 if !modules::is_known(&module) {
                     self.send(id, EngineToUi::Error { context: "modules".into(), message: format!("Unknown module {module}") });
                 } else {
                     info!(module, enabled, "module switched");
+                    let restart = module == "notifications" && self.module_enabled(&module) != enabled;
                     self.settings.current.modules.insert(module, enabled);
                     self.save_and_broadcast(id);
+                    if restart {
+                        self.restart_ha();
+                        self.broadcast_state();
+                    }
                 }
             }
-            UiToEngine::UpdateSettings { patch } if role == Some(Role::Ui) => self.update_settings(id, patch),
+            UiToEngine::UpdateSettings { patch } => self.update_settings(id, patch),
+            UiToEngine::SignInBrowser => self.sign_in_browser(id),
+            UiToEngine::SignInToken { token } => self.sign_in_token(id, token),
+            UiToEngine::CancelSignIn => self.cancel_sign_in(),
+            UiToEngine::SignOut => self.sign_out(None),
+            UiToEngine::UpdateNotifications { patch } => self.update_notifications(patch),
+            UiToEngine::PauseNotifications { pause } => self.pause_notifications(Some(pause)),
+            UiToEngine::ResumeNotifications => self.pause_notifications(None),
+            UiToEngine::TestNotification => self.test_notification(),
+            UiToEngine::PopupShown { ids, cold } if role == Some(Role::Ui) => self.on_popup_shown(ids, cold),
+            UiToEngine::DismissPopupItem { id: item } => self.dismiss_popup_item(&item),
+            UiToEngine::ClearPopup => self.clear_popup(),
             other => warn!(id, ?role, "ignoring message not allowed for this connection: {other:?}"),
         }
         Flow::Continue
@@ -335,11 +392,38 @@ impl Engine {
             self.send(id, EngineToUi::Error { context: "settings".into(), message: format!("Could not change start with the OS: {e}") });
         }
         let keep_ready_turned_on = next.keep_ui_ready && !self.settings.current.keep_ui_ready;
+        let url_changed = next.ha_url != self.settings.current.ha_url;
+        let name_changed = next.desktop_name != self.settings.current.desktop_name;
+        if url_changed && (self.ha.creds.is_some() || self.ha.sign_in.is_some()) {
+            // The login belongs to the old address. Sign out there first.
+            self.sign_out(Some("The Home Assistant address changed. Sign in again.".into()));
+        }
         self.settings.current = next;
         self.save_and_broadcast(id);
+        if url_changed || name_changed {
+            self.restart_ha();
+            if url_changed && self.settings.current.ha_url.is_some() && self.ha.creds.is_none() {
+                self.ha.view.detail = Some("The Home Assistant address changed. Sign in again.".into());
+            }
+            self.broadcast_state();
+        }
         if keep_ready_turned_on {
             self.ensure_ui();
         }
+    }
+
+    fn module_enabled(&self, id: &str) -> bool {
+        modules::infos(&self.settings.current.modules).iter().any(|m| m.id == id && m.enabled)
+    }
+
+    fn save_settings(&mut self) {
+        if let Err(e) = self.settings.save() {
+            error!("saving settings failed: {e:#}");
+        }
+    }
+
+    fn broadcast_state(&self) {
+        self.send_ui(EngineToUi::State(self.state()));
     }
 
     fn save_and_broadcast(&mut self, id: ConnId) {
@@ -359,6 +443,8 @@ impl Engine {
             },
             settings: self.settings.view(),
             modules: modules::infos(&self.settings.current.modules),
+            ha: self.ha.view.clone(),
+            notifications: self.notifications_view(),
         }
     }
 
@@ -446,5 +532,17 @@ impl Engine {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
         }
+    }
+}
+
+/// Registers the app's identity for native notifications, with the app icon.
+fn prepare_native_notifications(paths: &Paths) {
+    const ICON: &[u8] = include_bytes!("../../../ui/icons/128x128.png");
+    let icon = paths.data_dir.join("icon.png");
+    if let Err(e) = std::fs::write(&icon, ICON) {
+        warn!("writing the notification icon failed: {e}");
+    }
+    if let Err(e) = module_notifications::native::prepare(Some(&icon)) {
+        warn!("registering for native notifications failed: {e}");
     }
 }

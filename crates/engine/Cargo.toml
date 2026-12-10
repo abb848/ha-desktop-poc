@@ -11,6 +11,10 @@ path = "src/main.rs"
 
 [dependencies]
 ipc.workspace = true
+ha-client = { path = "../ha-client" }
+module-notifications = { path = "../modules/notifications" }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+open = "5"
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -21,7 +25,7 @@ uuid.workspace = true
 directories.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Registry"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Registry", "Win32_Security_Cryptography"] }
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

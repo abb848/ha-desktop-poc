@@ -1,9 +1,19 @@
 [package]
 name = "module-notifications"
-description = "Built-in notifications module (phase 2)."
+description = "Built-in notifications module: shows notifications sent from Home Assistant"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
+ipc.workspace = true
+serde.workspace = true
+tracing.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 
+[target.'cfg(windows)'.dependencies]
+tauri-winrt-notification = "0.8"
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Registry"] }
+
+[target.'cfg(not(windows))'.dependencies]
+notify-rust = "4"

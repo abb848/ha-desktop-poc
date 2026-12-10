@@ -29,14 +29,16 @@ Definitions:
 
 | Measure | Target | Result | Phase |
 |---|---|---|---|
-| HA notification to custom popup visible, ui cold | 500 ms or less | phase 2 | 2 |
-| Same, with "keep UI ready" on | record | phase 2 | 2 |
-| HA notification to native notification visible | record | phase 2 | 2 |
+| HA notification to custom popup visible, ui cold | 500 ms or less | **460 ms** median (426 to 477 ms; first run after build 842 ms) | 2 |
+| Same, with "keep UI ready" on | record | **61 ms** median (32 to 64 ms) | 2 |
+| HA notification to native notification visible | record | **41 ms** median (22 to 60 ms) to the toast call returning | 2 |
 | Click to open main window, until usable (ui cold) | 2 s upper limit | **444 ms** median (432 to 622 ms; first run after build 996 ms) | 0 |
 | Same, with "keep UI ready" on | record | **30 ms** launch to shown (engine side under 1 ms) | 0 |
 | Engine idle memory | record, no browser engine | **1.1 MB** private working set (1.5 MB private bytes), no WebView loaded | 0 |
+| Engine idle memory, signed in, notifications module only | record, no browser engine | **1.5 MB** (2.0 MB private bytes), no WebView loaded | 2 |
 | ui process memory, main window open | record | **102 MB** (152 MB private bytes), 7 processes | 0 |
-| ui process memory, hidden with "keep UI ready" | record | **87 MB** (140 MB private bytes), same after use | 0 |
+| ui process memory, hidden with "keep UI ready" | record | **87 MB** (140 MB private bytes) with the main window preloaded; **94 MB** (168 MB) with main window and popup preloaded (phase 2) | 0, 2 |
+| ui process memory, custom popup open | record | **94 MB** (152 MB private bytes), 7 processes | 2 |
 | Main window open with the HA UI page | 2 s upper limit | phase 3 | 3 |
 | Demo plugin load time and memory | record | phase 5 | 5 |
 
@@ -57,3 +59,33 @@ Phase 0 acceptance checks (all passed in the script run):
   while idle and makes opening the window about 15 times faster. The reasoning document says it is
   only worth it if the cost is tens of MB, not hundreds: 87 MB is at the high end of that. Phase 2
   measures what it gains for custom notification popups, which is the main reason it exists.
+
+## Phase 2: notifications
+
+Script: [`scripts/live-phase2.py`](../scripts/live-phase2.py) against the demo HA (2026.12.1 on the LAN,
+`http://192.168.2.181`), release build, 5 runs each, results in `target/live-phase2.json`.
+
+Timing points (all on the same PC, so no clock skew):
+
+- **Start:** just before the script's `notify.send_message` REST call to HA.
+- **Engine received:** the notification event arrived on the engine's WebSocket. This was 3 to 29 ms after
+  the start in every run, so HA and the network add little.
+- **Shown, native:** the Windows toast API call returned. Windows draws the toast itself right after;
+  there is no callback for "visible", so this is a lower bound.
+- **Shown, custom:** the popup page rendered its items and the window was shown.
+
+| Style | Median | Range | Engine to shown |
+|---|---|---|---|
+| Native toast | 41 ms | 22 to 60 ms | about 18 ms (first call 55 ms) |
+| Custom popup, ui process cold (option A) | 460 ms | 426 to 477 ms (first run 842 ms) | about 440 ms: starting the ui process and WebView2 |
+| Custom popup, "keep UI ready" on | 61 ms | 32 to 64 ms | about 32 ms |
+
+Notes:
+
+- Option A meets the 500 ms limit on this PC for warm runs. The first popup after a build or reboot takes about
+  840 ms, because the ui binary and WebView2 are not in the OS file cache yet. Option B (native popup in the
+  engine) is not needed on this hardware; slower PCs may differ.
+- "Keep UI ready" makes the popup about 7 times faster for about 94 MB of memory while idle (main window and
+  popup both preloaded hidden).
+- Reconnect after an HA restart: the engine noticed the drop after 5 s and was connected again 21 s after the
+  restart call (HA itself took most of that). Notifications worked again straight after.

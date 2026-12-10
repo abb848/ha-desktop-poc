@@ -49,3 +49,19 @@ div.row { margin-top: 16px; }
 .switch input:checked + span { background: var(--accent); }
 .switch input:checked + span::before { transform: translateX(18px); }
 .switch input:disabled + span { opacity: 0.5; }
+h2 { font-size: 15px; font-weight: 600; margin: 24px 0 8px; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.status { padding: 10px 12px; border-radius: 6px; background: #eef2f5; max-width: 520px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.status.ok { background: #e8f5e9; }
+.status.warn { background: #fff8e1; }
+.status.bad { background: #fdecea; color: var(--danger); }
+details { margin-top: 12px; max-width: 520px; }
+summary { cursor: pointer; color: var(--muted); }
+details input[type=password] { flex: 1; padding: 6px 8px; border: 1px solid #c7ccd1; border-radius: 6px; font: inherit; }
+.indent { margin-left: 24px; }
+.recent { list-style: none; padding: 0; max-width: 640px; }
+.recent li { border-bottom: 1px solid #e5e7eb; padding: 8px 0; }
+.recent .head { display: flex; gap: 8px; }
+.recent .head .t { font-weight: 600; flex: 1; overflow-wrap: anywhere; }
+.recent .msg { white-space: pre-wrap; overflow-wrap: anywhere; }
+.recent .tag { font-size: 12px; color: var(--muted); }
