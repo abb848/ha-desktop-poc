@@ -40,6 +40,9 @@ pub enum UiToEngine {
     TestNotification,
     /// The custom popup shows these notifications (rendered and visible).
     PopupShown { ids: Vec<String>, cold: bool },
+    /// The HA UI module's page finished loading the HA frontend, `ms` after the main window
+    /// was asked to open (or after the page was first shown, if the window was already open).
+    HaUiLoaded { ms: f64, window_cold: bool },
     DismissPopupItem { id: String },
     ClearPopup,
     /// Quit the whole app (engine and ui).

@@ -115,3 +115,9 @@ details input[type=password] { flex: 1; }
 .recent .msg { white-space: pre-wrap; overflow-wrap: anywhere; }
 .recent .tag { font-size: 12px; color: var(--muted); }
 input.num { width: 90px; }
+main.bleed { padding: 0; overflow: hidden; display: flex; flex-direction: column; }
+main.bleed .error { margin: 8px; }
+#page-ha-ui { flex: 1; display: flex; min-height: 0; }
+#page-ha-ui[hidden] { display: none; }
+#ha-frame { flex: 1; display: flex; align-items: center; justify-content: center; background: var(--bg); }
+

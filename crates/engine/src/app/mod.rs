@@ -96,6 +96,8 @@ struct Engine {
     tray_shown: std::cell::RefCell<Option<crate::tray::TrayStatus>>,
     /// The custom popup is drawn natively by the engine (option B); otherwise by the ui process.
     native_popup: bool,
+    /// When the main window was last asked to open (for the HA UI load time).
+    last_open_request: Option<Instant>,
 }
 
 pub async fn run(mut listener: Listener, paths: Paths, args: Args) -> Result<()> {
@@ -141,6 +143,7 @@ pub async fn run(mut listener: Listener, paths: Paths, args: Args) -> Result<()>
         tray: None,
         tray_shown: Default::default(),
         native_popup: false,
+        last_open_request: None,
     };
     let popup_events = engine.events.clone();
     match module_notifications::popup::start(std::sync::Arc::new(move |a| drop(popup_events.send(Event::NativePopupAction(a))))) {
@@ -431,6 +434,11 @@ impl Engine {
             UiToEngine::ResumeNotifications => self.pause_notifications(None),
             UiToEngine::TestNotification => self.test_notification(),
             UiToEngine::PopupShown { ids, cold } if role == Some(Role::Ui) => self.on_popup_shown(ids, cold),
+            UiToEngine::HaUiLoaded { ms, window_cold } if role == Some(Role::Ui) => {
+                // Measure from the open request (the click), like main_window_open.
+                let ms = self.last_open_request.take().map(|t| t.elapsed().as_secs_f64() * 1000.0).unwrap_or(ms);
+                metrics::record(&self.paths.metrics_file(), "ha_ui_loaded", ms, json!({ "window_cold": window_cold }));
+            }
             UiToEngine::DismissPopupItem { id: item } => self.dismiss_popup_item(&item),
             UiToEngine::ClearPopup => self.clear_popup(),
             other => warn!(id, ?role, "ignoring message not allowed for this connection: {other:?}"),
@@ -546,6 +554,7 @@ impl Engine {
 
     fn request_show(&mut self) {
         let process_cold = self.ui.is_none();
+        self.last_open_request = Some(Instant::now());
         self.pending_show = Some(PendingShow { requested_at: Instant::now(), process_cold });
         if !self.send_ui(EngineToUi::ShowMainWindow) {
             // Not connected yet: sent on hello.

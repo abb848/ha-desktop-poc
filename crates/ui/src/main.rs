@@ -16,6 +16,8 @@ use tokio::sync::mpsc;
 
 const MAIN: &str = "main";
 const POPUP: &str = "popup";
+/// The HA UI module's webview, a child of the main window showing the HA frontend.
+const HA_VIEW: &str = "ha-ui";
 /// If a page hasn't reported ready by then, show its window anyway.
 const SHOW_FALLBACK: Duration = Duration::from_secs(3);
 const POPUP_WIDTH: f64 = 380.0;
@@ -32,6 +34,17 @@ struct Shared {
     state: Mutex<Option<AppState>>,
     main: Mutex<PageWindow>,
     popup: Mutex<PopupState>,
+    ha_view: Mutex<HaViewState>,
+}
+
+#[derive(Default)]
+struct HaViewState {
+    /// When the main window was last asked to open; the HA load time is measured from here.
+    open_requested: Option<std::time::Instant>,
+    /// The main window had to be created for that request.
+    window_cold: bool,
+    /// The HA address the view was created for.
+    url: Option<String>,
 }
 
 #[derive(Default)]
@@ -81,8 +94,16 @@ fn main() {
             state: Mutex::new(None),
             main: Mutex::new(PageWindow::default()),
             popup: Mutex::new(PopupState::default()),
+            ha_view: Mutex::new(HaViewState::default()),
         })
-        .invoke_handler(tauri::generate_handler![frontend_ready, get_state, engine_send, get_popup, popup_rendered])
+        .invoke_handler(tauri::generate_handler![
+            frontend_ready,
+            get_state,
+            engine_send,
+            get_popup,
+            popup_rendered,
+            ha_view_bounds
+        ])
         .setup(move |app| {
             tauri::async_runtime::spawn(engine_link(app.handle().clone(), from_ui));
             Ok(())
@@ -95,7 +116,9 @@ fn main() {
                 }
             }
             WindowEvent::Destroyed if window.label() == MAIN => {
-                *window.state::<Shared>().main.lock().unwrap() = PageWindow::default();
+                let shared = window.state::<Shared>();
+                *shared.main.lock().unwrap() = PageWindow::default();
+                shared.ha_view.lock().unwrap().url = None;
             }
             WindowEvent::Destroyed if window.label() == POPUP => {
                 let shared = window.state::<Shared>();
@@ -169,6 +192,14 @@ fn on_engine_message(app: &AppHandle, msg: EngineToUi) -> bool {
             if let Some(w) = app.get_webview_window(MAIN) {
                 let _ = w.set_theme(window_theme(state.settings.theme));
             }
+            // The HA UI module was switched off or the address cleared: remove its view.
+            let ha_enabled = state.modules.iter().any(|m| m.id == "ha-ui" && m.enabled);
+            if (!ha_enabled || state.settings.ha_url.is_none())
+                && let Some(v) = app.get_webview(HA_VIEW)
+            {
+                let _ = v.close();
+                shared.ha_view.lock().unwrap().url = None;
+            }
             let _ = app.emit_to(MAIN, "engine://state", &state);
             *shared.state.lock().unwrap() = Some(state);
             let visible = app.webview_windows().values().any(|w| w.is_visible().unwrap_or(false));
@@ -230,6 +261,11 @@ fn show_main(app: &AppHandle) {
         Err(e) => return eprintln!("creating the main window failed: {e}"),
     };
     let shared = app.state::<Shared>();
+    {
+        let mut ha = shared.ha_view.lock().unwrap();
+        ha.open_requested = Some(std::time::Instant::now());
+        ha.window_cold = created;
+    }
     let mut main = shared.main.lock().unwrap();
     if main.ready {
         drop(main);
@@ -418,4 +454,96 @@ fn popup_rendered(app: AppHandle, window: WebviewWindow, ids: Vec<String>, heigh
         let _ = window.request_user_attention(Some(UserAttentionType::Informational));
     }
     let _ = shared.send(UiToEngine::PopupShown { ids, cold });
+}
+
+// ---- HA UI module ----
+
+/// The main window's HA page is visible (or not) at this rectangle (CSS pixels). Creates, moves,
+/// shows or hides the child webview with the HA frontend. HA is untrusted remote content: the
+/// view gets no app commands (no capability lists it) and stays on the HA address.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn ha_view_bounds(
+    app: AppHandle,
+    window: WebviewWindow,
+    visible: bool,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    shared: tauri::State<'_, Shared>,
+) -> Result<(), String> {
+    let r = place_ha_view(&app, &window, visible, x, y, width, height, &shared);
+    if let Err(e) = &r {
+        eprintln!("HA UI view: {e}");
+    }
+    r
+}
+
+#[allow(clippy::too_many_arguments)]
+fn place_ha_view(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    visible: bool,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    shared: &Shared,
+) -> Result<(), String> {
+    if window.label() != MAIN {
+        return Err("not allowed from this window".into());
+    }
+    if !visible {
+        if let Some(v) = app.get_webview(HA_VIEW) {
+            let _ = v.hide();
+        }
+        return Ok(());
+    }
+    let url = {
+        let state = shared.state.lock().unwrap();
+        let state = state.as_ref().ok_or("not connected to the engine")?;
+        if !state.modules.iter().any(|m| m.id == "ha-ui" && m.enabled) {
+            return Err("The Home Assistant UI module is off.".into());
+        }
+        state.settings.ha_url.clone().ok_or("Enter the Home Assistant address in Settings first.")?
+    };
+    let bounds = tauri::Rect {
+        position: tauri::LogicalPosition::new(x, y).into(),
+        size: tauri::LogicalSize::new(width.max(1.0), height.max(1.0)).into(),
+    };
+    let mut ha = shared.ha_view.lock().unwrap();
+    if let Some(v) = app.get_webview(HA_VIEW) {
+        if ha.url.as_deref() != Some(url.as_str()) {
+            let parsed = tauri::Url::parse(&url).map_err(|e| e.to_string())?;
+            v.navigate(parsed).map_err(|e| e.to_string())?;
+            ha.url = Some(url);
+        }
+        v.set_bounds(bounds).map_err(|e| e.to_string())?;
+        v.show().map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    let parsed = tauri::Url::parse(&url).map_err(|e| e.to_string())?;
+    let origin = parsed.origin();
+    let started = ha.open_requested.take().unwrap_or_else(std::time::Instant::now);
+    let window_cold = std::mem::take(&mut ha.window_cold);
+    ha.url = Some(url);
+    // Keep `ha` locked until the view exists, so a second call doesn't create it again.
+    let reported = std::sync::atomic::AtomicBool::new(false);
+    let to_engine = shared.to_engine.clone();
+    let builder = tauri::webview::WebviewBuilder::new(HA_VIEW, WebviewUrl::External(parsed))
+        // Stay on the HA address; anything else (links to docs, other sites) is not opened here.
+        .on_navigation(move |u| u.origin() == origin)
+        .on_page_load(move |_view, payload| {
+            if payload.event() == tauri::webview::PageLoadEvent::Finished
+                && !reported.swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
+                let ms = started.elapsed().as_secs_f64() * 1000.0;
+                let _ = to_engine.send(UiToEngine::HaUiLoaded { ms, window_cold });
+            }
+        });
+    let main = window.as_ref().window();
+    main.add_child(builder, bounds.position, bounds.size).map_err(|e| e.to_string())?;
+    drop(ha);
+    Ok(())
 }

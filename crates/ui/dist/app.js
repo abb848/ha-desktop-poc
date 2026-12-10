@@ -37,13 +37,38 @@ function showError(message) {
 $("error-close").addEventListener("click", () => ($("error").hidden = true));
 
 // Module pages built into the main window. Others get a placeholder.
-const modulePages = { notifications: "notifications" };
+const modulePages = { notifications: "notifications", "ha-ui": "ha-ui" };
+
+// The HA UI page: a separate webview (in the ui process) is placed over #ha-frame.
+let haVisible = false;
+function reportHaBounds() {
+  const r = $("ha-frame").getBoundingClientRect();
+  invoke("ha_view_bounds", { visible: haVisible, x: r.left, y: r.top, width: r.width, height: r.height }).catch((e) => {
+    $("ha-frame-message").textContent = String(e);
+  });
+}
+new ResizeObserver(() => haVisible && reportHaBounds()).observe($("ha-frame"));
+
+function setHaVisible(v) {
+  document.querySelector("main").classList.toggle("bleed", v);
+  if (v === haVisible) {
+    if (v) reportHaBounds();
+    return;
+  }
+  haVisible = v;
+  if (v) $("ha-frame-message").textContent = "Loading Home Assistant…";
+  reportHaBounds();
+}
+// The window starts hidden; place the HA view again once it is shown.
+document.addEventListener("visibilitychange", () => haVisible && !document.hidden && reportHaBounds());
+window.addEventListener("focus", () => haVisible && reportHaBounds());
 
 function showPage(page, moduleId) {
   currentPage = moduleId ? `module:${moduleId}` : page;
   const section = moduleId && modulePages[moduleId] ? modulePages[moduleId] : page;
   for (const s of document.querySelectorAll(".page")) s.hidden = true;
   $(`page-${section}`).hidden = false;
+  setHaVisible(section === "ha-ui");
   for (const b of document.querySelectorAll(".nav-item")) {
     b.classList.toggle("active", (b.dataset.module ? `module:${b.dataset.module}` : b.dataset.page) === currentPage);
   }
@@ -252,7 +277,10 @@ function render() {
   renderHa();
   renderNotifications();
   if (currentPage === "loading") {
-    showPage(state.ha.status === "connected" ? "modules" : "settings");
+    // Like HA itself: open on Home Assistant when the module is on and an address is set.
+    const haOn = state.modules.some((m) => m.id === "ha-ui" && m.enabled) && state.settings.ha_url;
+    if (haOn) showPage("module", "ha-ui");
+    else showPage(state.ha.status === "connected" ? "modules" : "settings");
   } else if (currentPage.startsWith("module:")) {
     const id = currentPage.slice(7);
     if (state.modules.some((m) => m.id === id && m.enabled)) showPage("module", id);
@@ -278,5 +306,6 @@ function onState(s) {
   if (s) onState(s);
   // The window is created hidden, so animation frames may not run yet: report ready
   // as soon as the page has rendered its content.
-  invoke("frontend_ready");
+  await invoke("frontend_ready");
+  if (haVisible) reportHaBounds();
 })();
