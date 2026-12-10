@@ -9,6 +9,7 @@ mod modules;
 mod paths;
 mod platform;
 mod settings;
+mod tray;
 
 use anyhow::Result;
 use tracing::{error, info};

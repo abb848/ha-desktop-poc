@@ -48,6 +48,7 @@ enum Event {
     NativeShown { id: String, received_at: SystemTime, shown_at: SystemTime, result: Result<(), String>, from_ha: bool },
     /// Something time-based changed (for example a pause ended): resend the state.
     Refresh,
+    Tray(crate::tray::TrayAction),
 }
 
 struct Conn {
@@ -84,6 +85,8 @@ struct Engine {
     creds_store: CredentialStore,
     ha: ha::HaState,
     notify: notify::NotifyState,
+    tray: Option<crate::tray::Tray>,
+    tray_shown: std::cell::RefCell<Option<crate::tray::TrayStatus>>,
 }
 
 pub async fn run(mut listener: Listener, paths: Paths, args: Args) -> Result<()> {
@@ -126,8 +129,13 @@ pub async fn run(mut listener: Listener, paths: Paths, args: Args) -> Result<()>
         creds_store,
         ha: ha::HaState::new(creds),
         notify: notify::NotifyState::new(),
+        tray: None,
+        tray_shown: Default::default(),
     };
     engine.restart_ha();
+    let tray_events = engine.events.clone();
+    engine.tray = crate::tray::spawn(move |a| drop(tray_events.send(Event::Tray(a))), engine.tray_status());
+    *engine.tray_shown.borrow_mut() = Some(engine.tray_status());
 
     if !args.background {
         engine.request_show();
@@ -141,6 +149,9 @@ pub async fn run(mut listener: Listener, paths: Paths, args: Args) -> Result<()>
         }
     }
     engine.shutdown_ui(&mut rx).await;
+    if let Some(tray) = engine.tray.take() {
+        tray.shutdown();
+    }
     info!("engine stopped");
     Ok(())
 }
@@ -172,6 +183,18 @@ impl Engine {
                 self.on_native_shown(id, received_at, shown_at, result, from_ha)
             }
             Event::Refresh => self.broadcast_state(),
+            Event::Tray(action) => {
+                use crate::tray::TrayAction;
+                match action {
+                    TrayAction::Open => self.request_show(),
+                    TrayAction::Pause(choice) => self.pause_notifications(Some(choice)),
+                    TrayAction::Resume => self.pause_notifications(None),
+                    TrayAction::Quit => {
+                        info!("quit from the tray");
+                        return Flow::Quit;
+                    }
+                }
+            }
             Event::UiConnectTimeout { generation } => {
                 if let Some(ui) = &mut self.ui
                     && ui.generation == generation
@@ -424,6 +447,34 @@ impl Engine {
 
     fn broadcast_state(&self) {
         self.send_ui(EngineToUi::State(self.state()));
+        self.update_tray();
+    }
+
+    fn tray_status(&self) -> crate::tray::TrayStatus {
+        use crate::tray::{TrayColor, TrayStatus};
+        use ipc::HaStatus;
+        let (color, text) = match self.ha.view.status {
+            HaStatus::Connected => (TrayColor::Connected, "Connected to Home Assistant"),
+            HaStatus::Connecting => (TrayColor::Connecting, "Connecting to Home Assistant…"),
+            HaStatus::Disconnected => (TrayColor::Connecting, "Not connected, retrying…"),
+            HaStatus::SigningIn => (TrayColor::Connecting, "Signing in…"),
+            HaStatus::NotConfigured => (TrayColor::Problem, "Not set up: open HA Desktop"),
+            HaStatus::SignedOut => (TrayColor::Problem, "Not signed in"),
+            HaStatus::SignedOutByHa => (TrayColor::Problem, "Signed out by Home Assistant"),
+            HaStatus::Error => (TrayColor::Problem, "Stopped: open HA Desktop for details"),
+        };
+        let paused = self.notifications_view().paused.map(|p| format!("Notifications paused {p}"));
+        TrayStatus { color, text: text.to_string(), paused }
+    }
+
+    fn update_tray(&self) {
+        let Some(tray) = &self.tray else { return };
+        let status = self.tray_status();
+        let mut shown = self.tray_shown.borrow_mut();
+        if shown.as_ref() != Some(&status) {
+            tray.update(status.clone());
+            *shown = Some(status);
+        }
     }
 
     fn save_and_broadcast(&mut self, id: ConnId) {
