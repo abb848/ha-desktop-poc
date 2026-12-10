@@ -29,13 +29,14 @@ Definitions:
 
 | Measure | Target | Result | Phase |
 |---|---|---|---|
-| HA notification to custom popup visible, ui cold | 500 ms or less | **460 ms** median (426 to 477 ms; first run after build 842 ms) | 2 |
+| HA notification to custom popup visible (native popup, option B) | 500 ms or less | **20 ms** first popup after engine start, **about 11 ms** after | 2 |
+| Same, option A (ui process), ui cold, for comparison | 500 ms or less | 460 ms median (426 to 477 ms; first after build or restart 738 to 842 ms) | 2 |
 | Same, with "keep UI ready" on | record | **61 ms** median (32 to 64 ms) | 2 |
 | HA notification to native notification visible | record | **41 ms** median (22 to 60 ms) to the toast call returning | 2 |
 | Click to open main window, until usable (ui cold) | 2 s upper limit | **444 ms** median (432 to 622 ms; first run after build 996 ms) | 0 |
 | Same, with "keep UI ready" on | record | **30 ms** launch to shown (engine side under 1 ms) | 0 |
 | Engine idle memory | record, no browser engine | **1.1 MB** private working set (1.5 MB private bytes), no WebView loaded | 0 |
-| Engine idle memory, signed in, notifications module only | record, no browser engine | **1.5 MB** (2.0 MB private bytes), no WebView loaded | 2 |
+| Engine idle memory, signed in, notifications module only | record, no browser engine | **2.4 MB** (3.2 MB private bytes) with tray and native popup; 1.5 MB before them. No WebView loaded | 2 |
 | ui process memory, main window open | record | **102 MB** (152 MB private bytes), 7 processes | 0 |
 | ui process memory, hidden with "keep UI ready" | record | **87 MB** (140 MB private bytes) with the main window preloaded; **94 MB** (168 MB) with main window and popup preloaded (phase 2) | 0, 2 |
 | ui process memory, custom popup open | record | **94 MB** (152 MB private bytes), 7 processes | 2 |
@@ -89,3 +90,14 @@ Notes:
   popup both preloaded hidden).
 - Reconnect after an HA restart: the engine noticed the drop after 5 s and was connected again 21 s after the
   restart call (HA itself took most of that). Notifications worked again straight after.
+### Native popup (option B), after checkpoint 2
+
+Five notifications sent with `notify.send_message` right after the engine started, 3 s apart, measured the same
+way (same PC, service call to popup shown):
+
+| Run | End to end | Engine received to shown |
+|---|---|---|
+| 1 (first after start) | 20 ms | 17 ms |
+| 2 to 5 | 10 to 11 ms | 7 to 8 ms |
+
+The window is created hidden at engine start, so the first popup costs the same as the others.

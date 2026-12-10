@@ -246,3 +246,81 @@ Each entry: what, why, alternatives. Newest phase last.
   security. This lets the live test script drive the engine.
 - **Test hook:** `HA_DESKTOP_POC_NO_BROWSER=1` stops the engine opening the browser at sign-in; the sign-in address is
   in the state (and shown in the settings page) so a test, or a user whose browser didn't open, can use it.
+
+## Checkpoint 2 (owner feedback) and follow-up changes
+
+### C2-1. Tray icon (open decision 1, partly)
+
+- **What:** the engine shows one tray icon (placeholder: a circle, blue connected, grey connecting, orange
+  problem). Left click opens the main window. The menu has the status line, the pause state, Open HA Desktop,
+  Pause notifications (1 hour, until tomorrow, until I resume), Resume, and Quit. Drawn natively with
+  `tray-icon` on its own thread (Win32 message loop); about 1 MB. Linux comes in phase 6.
+- **Why:** owner: an app running in the background with no visible sign is not acceptable.
+- **Still open:** final icon artwork and how modules add their own titled sections (`ui.tray` capability, phase 4).
+
+### C2-2. Native custom popup (option B, open decision 2 closed)
+
+- **What:** the notifications module draws the custom popup in the engine with Slint (software renderer, winit
+  backend) on its own thread. The window is created hidden at engine start. No browser engine is involved. The
+  ui-process popup (option A) stays only as a fallback if the native popup can't start.
+- **Why:** owner: the first popup is the one that matters (a single doorbell ring) and 738 to 842 ms was too
+  slow. Native: 20 ms for the first popup after start, about 11 ms after that.
+- **Cost:** engine idle memory 1.6 MB to 2.4 MB; the engine binary grows by the Slint runtime.
+- **Licence note:** Slint is GPLv3, or royalty-free for desktop apps with attribution, or commercial. Fine for the
+  POC. If the project goes further, decide between Slint's royalty-free licence (attribution in the app) and
+  iced (MIT), which can do the same popup.
+- **Details:** shows the newest 5 notifications (older ones as "and N older"), sizes itself from its content
+  (capped at 560 px) and keeps its bottom-right corner above the taskbar as it grows. Raised in front of the
+  active window without focus by making it topmost for a moment; flashes the taskbar button.
+
+### C2-3. Popup display time
+
+- **What:** "Close each notification after N seconds" on the Notifications page, typed in, 0 to 3600;
+  0 (default) keeps it until closed, as the design says. Each notification has its own timer, kept by the engine.
+- **Why:** owner request; useful for testing and for people who want popups to go away by themselves.
+
+### C2-4. Light and dark theme, Home Assistant colours
+
+- **What:** a Theme setting (Same as the system, default; Light; Dark) for the main window and the popup, with
+  Home Assistant's frontend colours (dark: #111111 background, #1c1c1c cards, #e1e1e1 text; light: #fafafa,
+  #ffffff, #212121). "Same as the system" follows the Windows app mode setting.
+- **Why:** owner: a white box can be painful on some screens; use HA's colours.
+
+### C2-5. Network changes: probe instead of reconnect, keep the 30 s ping (refines P2-3)
+
+- **What:** the engine listens to Windows network notifications (IP interface and address changes,
+  debounced 500 ms). On a change, a connected client sends a ping that must be answered within 3 s or the
+  connection is replaced at once; a disconnected client retries at once. The 30 s ping (10 s to answer) stays
+  for drops the OS doesn't report (router restart, HA host crash). Wake from sleep is still detected by the
+  clock check.
+- **Why:** owner: 40 s to notice a drop is too long. Not reconnecting on every event, because this PC (like many)
+  has virtual adapters (Hyper-V, WSL, VMware, Tailscale) that change often; a probe keeps a good connection.
+- **Delivery during a drop:** HA keeps notifications for the desktop for 60 s and delivers them on reconnect, so a
+  drop that is noticed within a few seconds delays the notification instead of losing it. A network that stays
+  down longer than 60 s still loses it: the owner flagged that this may or may not be acceptable later.
+- **Linux:** netlink events are not wired yet; the 30 s ping applies (phase 6).
+
+### C2-6. Architecture reminder (owner)
+
+- HA is the server and the apps are clients: the app opens one connection and HA pushes everything over it. The
+  app never polls for notifications and never listens for inbound connections.
+
+### C2-7. Fixes found while testing with the owner
+
+- Windows notifications are switched off on the owner's PC, so the native style silently showed nothing. The
+  custom popup is the owner's choice. **To do:** warn on the Notifications page when native is selected and
+  Windows notifications are off for the app.
+- The popup was shown behind the active window (fixed by the topmost-for-a-moment raise).
+- Test profiles overwrote the per-user notification registration with an icon in a deleted test folder (test
+  profiles no longer touch it).
+- The engine needs a Windows manifest (Common Controls v6, per-monitor DPI awareness): the tray menu uses
+  `TaskDialogIndirect`, and the exe failed to start without it once the menu library was built with Tauri's features.
+- The "Test doorbell" automation waits 2 s before turning the switch off, so HA's toggle visibly returns to off.
+
+### C2-8. Sign-in name in HA (open)
+
+- HA shows the app as `http://127.0.0.1:<port>/` on the sign-in page and in the profile's login list. The owner
+  finds the sign-in page acceptable but the list hard to follow. Using the hostname as the client id would need the
+  desktop to accept inbound connections, which the architecture rules out. Desktops are identified by their device
+  in HA (named after the hostname), and revoked from there. To check: exactly where HA shows the client id, and
+  whether a fixed public `https://` client id page (with app name) is worth it.
