@@ -163,3 +163,11 @@ Each entry: what, why, alternatives. Newest phase last.
   2026.12.1 at `http://192.168.2.181`: register, push (about 3 ms from the service call to the event at the
   client), ack, resend after 5 s, queue across a disconnect, last active, and revoke (connection closed,
   token removed, re-register rejected).
+
+## Checkpoint 1 (owner answers)
+
+- **Keep UI ready:** stays an option, off by default; phase 2 measures what it gains for custom popups.
+- **Revoked desktops** come back by signing in again (no permanent ban). Something else may be considered later.
+- **Deleting the device** also deletes its login; a fresh sign-in registers a new device, named after the
+  desktop name setting (default: the computer name).
+- **Integration release:** parked until everything is tested. Installed from the default branch until then.
