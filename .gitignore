@@ -1,0 +1,4 @@
+/target
+/crates/ui/gen
+/crates/ui/app-icon.png
+*.log

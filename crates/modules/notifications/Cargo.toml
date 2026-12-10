@@ -1,0 +1,9 @@
+[package]
+name = "module-notifications"
+description = "Built-in notifications module (phase 2)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+

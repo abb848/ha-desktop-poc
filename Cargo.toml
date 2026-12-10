@@ -1,0 +1,35 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/engine",
+    "crates/ui",
+    "crates/ipc",
+    "crates/plugin-host",
+    "crates/ha-client",
+    "crates/modules/notifications",
+    "crates/modules/ha-ui",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/abb848/ha-desktop-poc"
+
+[workspace.dependencies]
+ipc = { path = "crates/ipc" }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "macros", "io-util", "net", "sync", "time", "process"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+directories = "6"
+libc = "0.2"
+windows-sys = "0.61"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true

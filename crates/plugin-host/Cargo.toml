@@ -1,0 +1,9 @@
+[package]
+name = "plugin-host"
+description = "Wasm plugin runtime, permissions and plugin lifecycle (phase 4)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+

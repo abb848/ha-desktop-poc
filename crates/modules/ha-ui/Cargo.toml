@@ -1,0 +1,9 @@
+[package]
+name = "module-ha-ui"
+description = "Built-in HA UI module: shows the HA frontend in the main window (phase 3)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+

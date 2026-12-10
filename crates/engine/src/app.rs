@@ -1,0 +1,450 @@
+//! Engine event loop: IPC connections, settings, module states and the ui process.
+
+use std::collections::HashMap;
+use std::process::ExitStatus;
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use ipc::{AppState, BoxStream, EngineInfo, EngineToUi, Listener, PROTOCOL_VERSION, Role, UiToEngine};
+use serde_json::json;
+use tokio::process::Command;
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
+use tracing::{debug, error, info, warn};
+
+use crate::paths::Paths;
+use crate::settings::{SettingsStore, apply_patch};
+use crate::{Args, metrics, modules, platform};
+
+#[cfg(windows)]
+const UI_EXE: &str = "ha-desktop-poc-ui.exe";
+#[cfg(not(windows))]
+const UI_EXE: &str = "ha-desktop-poc-ui";
+
+/// How long a new connection has to say Hello.
+const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a spawned ui process has to connect before it is killed.
+const UI_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long to wait for the ui process to exit on quit.
+const UI_EXIT_TIMEOUT: Duration = Duration::from_secs(3);
+
+type ConnId = u64;
+
+enum Event {
+    Accepted(BoxStream),
+    Hello { id: ConnId, role: Role, protocol_version: u32, pid: u32 },
+    Msg(ConnId, UiToEngine),
+    Closed(ConnId),
+    UiExited { generation: u64, status: Option<ExitStatus> },
+    UiConnectTimeout { generation: u64 },
+}
+
+struct Conn {
+    role: Option<Role>,
+    tx: mpsc::UnboundedSender<EngineToUi>,
+    reader: JoinHandle<()>,
+}
+
+struct UiProcess {
+    generation: u64,
+    pid: Option<u32>,
+    spawned_at: Instant,
+    conn: Option<ConnId>,
+    kill: Option<oneshot::Sender<()>>,
+    /// Started by hand, not by this engine: no exit notification will come.
+    adopted: bool,
+}
+
+struct PendingShow {
+    requested_at: Instant,
+    /// The request had to start the ui process.
+    process_cold: bool,
+}
+
+struct Engine {
+    paths: Paths,
+    settings: SettingsStore,
+    events: mpsc::UnboundedSender<Event>,
+    conns: HashMap<ConnId, Conn>,
+    next_conn: ConnId,
+    ui: Option<UiProcess>,
+    ui_generation: u64,
+    pending_show: Option<PendingShow>,
+}
+
+pub async fn run(mut listener: Listener, paths: Paths, args: Args) -> Result<()> {
+    let settings = SettingsStore::load(&paths.settings_file())?;
+    info!(client_id = %settings.current.client_id, "settings loaded");
+    let (events, mut rx) = mpsc::unbounded_channel();
+
+    let accept_tx = events.clone();
+    tokio::spawn(async move {
+        loop {
+            match listener.accept().await {
+                Ok(stream) => {
+                    if accept_tx.send(Event::Accepted(stream)).is_err() {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    warn!("ipc accept failed: {e}");
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+            }
+        }
+    });
+
+    let mut engine = Engine {
+        paths,
+        settings,
+        events,
+        conns: HashMap::new(),
+        next_conn: 1,
+        ui: None,
+        ui_generation: 0,
+        pending_show: None,
+    };
+
+    if !args.background {
+        engine.request_show();
+    } else if engine.settings.current.keep_ui_ready {
+        engine.ensure_ui();
+    }
+
+    while let Some(ev) = rx.recv().await {
+        if engine.handle(ev) == Flow::Quit {
+            break;
+        }
+    }
+    engine.shutdown_ui(&mut rx).await;
+    info!("engine stopped");
+    Ok(())
+}
+
+#[derive(PartialEq)]
+enum Flow {
+    Continue,
+    Quit,
+}
+
+impl Engine {
+    fn handle(&mut self, ev: Event) -> Flow {
+        match ev {
+            Event::Accepted(stream) => self.add_conn(stream),
+            Event::Hello { id, role, protocol_version, pid } => self.on_hello(id, role, protocol_version, pid),
+            Event::Msg(id, msg) => return self.on_msg(id, msg),
+            Event::Closed(id) => self.drop_conn(id),
+            Event::UiExited { generation, status } => self.on_ui_exited(generation, status),
+            Event::UiConnectTimeout { generation } => {
+                if let Some(ui) = &mut self.ui
+                    && ui.generation == generation
+                    && ui.conn.is_none()
+                {
+                    error!("ui process did not connect within {UI_CONNECT_TIMEOUT:?}, stopping it");
+                    if let Some(kill) = ui.kill.take() {
+                        let _ = kill.send(());
+                    }
+                }
+            }
+        }
+        Flow::Continue
+    }
+
+    // ---- connections ----
+
+    fn add_conn(&mut self, stream: BoxStream) {
+        let id = self.next_conn;
+        self.next_conn += 1;
+        let (mut reader, mut writer) = ipc::split(stream);
+        let (tx, mut out) = mpsc::unbounded_channel::<EngineToUi>();
+        tokio::spawn(async move {
+            while let Some(msg) = out.recv().await {
+                if writer.send(&msg).await.is_err() {
+                    break;
+                }
+            }
+        });
+        let events = self.events.clone();
+        let reader = tokio::spawn(async move {
+            let first = tokio::time::timeout(HELLO_TIMEOUT, reader.recv::<UiToEngine>()).await;
+            match first {
+                Ok(Ok(Some(UiToEngine::Hello { role, protocol_version, pid }))) => {
+                    let _ = events.send(Event::Hello { id, role, protocol_version, pid });
+                }
+                other => {
+                    debug!(id, "connection closed before hello: {other:?}");
+                    let _ = events.send(Event::Closed(id));
+                    return;
+                }
+            }
+            loop {
+                match reader.recv::<UiToEngine>().await {
+                    Ok(Some(msg)) => {
+                        if events.send(Event::Msg(id, msg)).is_err() {
+                            break;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(e) => {
+                        warn!(id, "bad ipc message, closing connection: {e}");
+                        break;
+                    }
+                }
+            }
+            let _ = events.send(Event::Closed(id));
+        });
+        self.conns.insert(id, Conn { role: None, tx, reader });
+    }
+
+    fn send(&self, id: ConnId, msg: EngineToUi) {
+        if let Some(c) = self.conns.get(&id) {
+            let _ = c.tx.send(msg);
+        }
+    }
+
+    fn send_ui(&self, msg: EngineToUi) -> bool {
+        match self.ui.as_ref().and_then(|u| u.conn) {
+            Some(id) => {
+                self.send(id, msg);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn reject(&mut self, id: ConnId, reason: &str) {
+        warn!(id, reason, "rejecting ipc connection");
+        self.send(id, EngineToUi::Rejected { reason: reason.into() });
+        // Dropping the sender lets the writer flush the rejection and finish.
+        if let Some(c) = self.conns.remove(&id) {
+            c.reader.abort();
+        }
+    }
+
+    fn drop_conn(&mut self, id: ConnId) {
+        if let Some(c) = self.conns.remove(&id) {
+            c.reader.abort();
+            debug!(id, role = ?c.role, "connection closed");
+        }
+        if let Some(ui) = &mut self.ui
+            && ui.conn == Some(id)
+        {
+            info!("ui process disconnected");
+            ui.conn = None;
+            if ui.adopted {
+                self.ui = None;
+            }
+        }
+    }
+
+    fn on_hello(&mut self, id: ConnId, role: Role, protocol_version: u32, pid: u32) {
+        if protocol_version != PROTOCOL_VERSION {
+            return self.reject(id, &format!("protocol {protocol_version} not supported, expected {PROTOCOL_VERSION}"));
+        }
+        if role == Role::Ui {
+            match &mut self.ui {
+                Some(ui) if ui.conn.is_some() => return self.reject(id, "another ui process is already connected"),
+                Some(ui) => {
+                    ui.conn = Some(id);
+                    ui.pid.get_or_insert(pid);
+                    let ms = ui.spawned_at.elapsed().as_secs_f64() * 1000.0;
+                    metrics::record(&self.paths.metrics_file(), "ui_process_connected", ms, json!({}));
+                }
+                None => {
+                    // Started by hand (development). Adopt it.
+                    self.ui_generation += 1;
+                    self.ui = Some(UiProcess {
+                        generation: self.ui_generation,
+                        pid: Some(pid),
+                        spawned_at: Instant::now(),
+                        conn: Some(id),
+                        kill: None,
+                        adopted: true,
+                    });
+                }
+            }
+            info!(pid, "ui process connected");
+        }
+        if let Some(c) = self.conns.get_mut(&id) {
+            c.role = Some(role);
+        }
+        self.send(id, EngineToUi::Welcome { protocol_version: PROTOCOL_VERSION, engine_pid: std::process::id() });
+        if role == Role::Ui {
+            self.send(id, EngineToUi::State(self.state()));
+            if self.pending_show.is_some() {
+                self.send(id, EngineToUi::ShowMainWindow);
+            } else if self.settings.current.keep_ui_ready {
+                self.send(id, EngineToUi::PreloadMainWindow);
+            }
+        }
+    }
+
+    fn role(&self, id: ConnId) -> Option<Role> {
+        self.conns.get(&id).and_then(|c| c.role)
+    }
+
+    fn on_msg(&mut self, id: ConnId, msg: UiToEngine) -> Flow {
+        let role = self.role(id);
+        match msg {
+            UiToEngine::Hello { .. } => self.reject(id, "hello sent twice"),
+            UiToEngine::GetState => self.send(id, EngineToUi::State(self.state())),
+            UiToEngine::OpenMainWindow => self.request_show(),
+            UiToEngine::Quit => {
+                info!(?role, "quit requested");
+                return Flow::Quit;
+            }
+            UiToEngine::WindowShown { cold } if role == Some(Role::Ui) => {
+                if let Some(p) = self.pending_show.take() {
+                    let ms = p.requested_at.elapsed().as_secs_f64() * 1000.0;
+                    metrics::record(
+                        &self.paths.metrics_file(),
+                        "main_window_open",
+                        ms,
+                        json!({ "process_cold": p.process_cold, "window_cold": cold }),
+                    );
+                }
+            }
+            UiToEngine::SetModuleEnabled { id: module, enabled } if role == Some(Role::Ui) => {
+                if !modules::is_known(&module) {
+                    self.send(id, EngineToUi::Error { context: "modules".into(), message: format!("Unknown module {module}") });
+                } else {
+                    info!(module, enabled, "module switched");
+                    self.settings.current.modules.insert(module, enabled);
+                    self.save_and_broadcast(id);
+                }
+            }
+            UiToEngine::UpdateSettings { patch } if role == Some(Role::Ui) => self.update_settings(id, patch),
+            other => warn!(id, ?role, "ignoring message not allowed for this connection: {other:?}"),
+        }
+        Flow::Continue
+    }
+
+    fn update_settings(&mut self, id: ConnId, patch: ipc::SettingsPatch) {
+        let mut next = match apply_patch(&self.settings.current, &patch) {
+            Ok(n) => n,
+            Err(message) => {
+                self.send(id, EngineToUi::Error { context: "settings".into(), message });
+                self.send(id, EngineToUi::State(self.state()));
+                return;
+            }
+        };
+        if next.start_with_os != self.settings.current.start_with_os
+            && let Err(e) = platform::set_autostart(next.start_with_os)
+        {
+            next.start_with_os = self.settings.current.start_with_os;
+            self.send(id, EngineToUi::Error { context: "settings".into(), message: format!("Could not change start with the OS: {e}") });
+        }
+        let keep_ready_turned_on = next.keep_ui_ready && !self.settings.current.keep_ui_ready;
+        self.settings.current = next;
+        self.save_and_broadcast(id);
+        if keep_ready_turned_on {
+            self.ensure_ui();
+        }
+    }
+
+    fn save_and_broadcast(&mut self, id: ConnId) {
+        if let Err(e) = self.settings.save() {
+            error!("saving settings failed: {e:#}");
+            self.send(id, EngineToUi::Error { context: "settings".into(), message: format!("Saving settings failed: {e}") });
+        }
+        self.send_ui(EngineToUi::State(self.state()));
+    }
+
+    fn state(&self) -> AppState {
+        AppState {
+            engine: EngineInfo {
+                version: env!("CARGO_PKG_VERSION").into(),
+                pid: std::process::id(),
+                platform: std::env::consts::OS.into(),
+            },
+            settings: self.settings.view(),
+            modules: modules::infos(&self.settings.current.modules),
+        }
+    }
+
+    // ---- ui process ----
+
+    fn request_show(&mut self) {
+        let process_cold = self.ui.is_none();
+        self.pending_show = Some(PendingShow { requested_at: Instant::now(), process_cold });
+        if !self.send_ui(EngineToUi::ShowMainWindow) {
+            // Not connected yet: sent on hello.
+            self.ensure_ui();
+        }
+    }
+
+    /// Starts the ui process if it isn't running.
+    fn ensure_ui(&mut self) {
+        if self.ui.is_some() {
+            return;
+        }
+        let exe = match std::env::current_exe() {
+            Ok(p) => p.with_file_name(UI_EXE),
+            Err(e) => return error!("cannot locate engine executable: {e}"),
+        };
+        let mut child = match Command::new(&exe).arg("--from-engine").spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                error!(exe = %exe.display(), "starting ui process failed: {e}");
+                self.pending_show = None;
+                return;
+            }
+        };
+        self.ui_generation += 1;
+        let generation = self.ui_generation;
+        let pid = child.id();
+        info!(?pid, "ui process started");
+        let (kill_tx, kill_rx) = oneshot::channel::<()>();
+        let events = self.events.clone();
+        tokio::spawn(async move {
+            let status = tokio::select! {
+                s = child.wait() => s.ok(),
+                _ = kill_rx => {
+                    let _ = child.start_kill();
+                    child.wait().await.ok()
+                }
+            };
+            let _ = events.send(Event::UiExited { generation, status });
+        });
+        let events = self.events.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(UI_CONNECT_TIMEOUT).await;
+            let _ = events.send(Event::UiConnectTimeout { generation });
+        });
+        self.ui = Some(UiProcess { generation, pid, spawned_at: Instant::now(), conn: None, kill: Some(kill_tx), adopted: false });
+    }
+
+    fn on_ui_exited(&mut self, generation: u64, status: Option<ExitStatus>) {
+        if self.ui.as_ref().is_some_and(|u| u.generation == generation) {
+            info!(?status, "ui process exited");
+            self.ui = None;
+            if self.pending_show.take().is_some() {
+                warn!("ui process exited before showing the main window");
+            }
+        }
+    }
+
+    async fn shutdown_ui(&mut self, rx: &mut mpsc::UnboundedReceiver<Event>) {
+        if self.ui.is_none() {
+            return;
+        }
+        self.send_ui(EngineToUi::Shutdown);
+        let deadline = tokio::time::Instant::now() + UI_EXIT_TIMEOUT;
+        while self.ui.is_some() {
+            match tokio::time::timeout_at(deadline, rx.recv()).await {
+                Ok(Some(Event::UiExited { generation, status })) => self.on_ui_exited(generation, status),
+                Ok(Some(Event::Closed(id))) => self.drop_conn(id),
+                Ok(Some(_)) => {}
+                Ok(None) | Err(_) => break,
+            }
+        }
+        if let Some(mut ui) = self.ui.take() {
+            warn!("ui process did not exit in time, stopping it");
+            if let Some(kill) = ui.kill.take() {
+                let _ = kill.send(());
+                // Give the kill a moment to happen before the engine exits.
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    }
+}
