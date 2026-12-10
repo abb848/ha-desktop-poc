@@ -389,6 +389,13 @@ fn popup_rendered(app: AppHandle, window: WebviewWindow, ids: Vec<String>, heigh
     place_popup(&app, &window, height);
     let was_visible = window.is_visible().unwrap_or(false);
     reveal(&window, take_focus);
+    // Windows keeps a window shown without focus behind the active window. Raise it by making it
+    // topmost for a moment, then go back to the setting: it ends up in front without staying pinned.
+    let always_on_top = shared.popup.lock().unwrap().view.as_ref().is_some_and(|v| v.always_on_top);
+    let _ = window.set_always_on_top(true);
+    if !always_on_top {
+        let _ = window.set_always_on_top(false);
+    }
     if !was_visible {
         let _ = window.request_user_attention(Some(UserAttentionType::Informational));
     }
