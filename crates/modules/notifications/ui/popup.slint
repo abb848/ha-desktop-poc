@@ -35,8 +35,9 @@ export component PopupWindow inherits Window {
     callback dismiss(string);
     callback clear-all();
     callback expand(string);
-    // Height the content needs, so Rust can size the window.
-    out property <length> content-height: layout.preferred-height;
+    // Called when the height changes, so Rust can keep the bottom-right corner in place.
+    callback reposition();
+    in property <length> max-popup-height: 560px;
 
     property <color> bg: dark ? #1c1c1c : #ffffff;
     property <color> border: dark ? #474747 : #c7c7c7;
@@ -48,6 +49,9 @@ export component PopupWindow inherits Window {
     title: "HA Desktop notifications";
     no-frame: true;
     width: 380px;
+    // The window is as tall as its content (capped), and follows content changes.
+    height: min(layout.preferred-height, max-popup-height);
+    changed height => { root.reposition(); }
     background: bg;
     default-font-size: 14px;
 

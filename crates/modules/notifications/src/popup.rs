@@ -128,6 +128,13 @@ impl State {
             let a = on_action.clone();
             w.on_dismiss(move |id| a(PopupAction::Dismiss(id.to_string())));
             w.on_clear_all(move || on_action(PopupAction::Clear));
+            w.set_max_popup_height(MAX_HEIGHT);
+            let weak = w.as_weak();
+            w.on_reposition(move || {
+                if let Some(w) = weak.upgrade() {
+                    place(&w);
+                }
+            });
             w.on_expand(|id| {
                 STATE.with(|s| {
                     let mut s = s.borrow_mut();
@@ -160,9 +167,12 @@ impl State {
         let ids = self.render(&content);
         let w = self.window.as_ref().expect("window");
         let was_visible = w.window().is_visible();
+        place(w);
         if let Err(e) = w.show() {
             return warn!("showing the popup failed: {e}");
         }
+        // The height may only now reflect the new content; `reposition` also fires on changes.
+        place(w);
         w.window().with_winit_window(|ww: &winit::window::Window| {
             // Windows leaves a window shown without focus behind the active one: raise it by
             // making it topmost for a moment, then go back to the setting.
@@ -200,23 +210,19 @@ impl State {
         w.set_dark(content.dark);
         w.set_hidden_count(content.items.len().saturating_sub(MAX_SHOWN) as i32);
         w.set_entries(ModelRc::new(VecModel::from(entries)));
-        let height = w.get_content_height().clamp(60.0, MAX_HEIGHT);
-        place(w, height);
         newest.iter().map(|i| i.id.clone()).collect()
     }
 }
 
-/// Bottom-right corner of the primary monitor's work area (above the taskbar).
-fn place(w: &PopupWindow, height: f32) {
+/// Keeps the window's bottom-right corner at the bottom right of the primary monitor's
+/// work area (above the taskbar), whatever its current height.
+fn place(w: &PopupWindow) {
     let window = w.window();
-    let scale = window.scale_factor();
-    window.set_size(slint::LogicalSize::new(380.0, height));
+    let size = window.size();
     let Some((left, top, right, bottom)) = work_area(window) else { return };
-    let width_px = (380.0 * scale).round() as i32;
-    let height_px = (height * scale).round() as i32;
-    let margin = (MARGIN * scale).round() as i32;
-    let x = right - width_px - margin;
-    let y = bottom - height_px - margin;
+    let margin = (MARGIN * window.scale_factor()).round() as i32;
+    let x = right - size.width as i32 - margin;
+    let y = bottom - size.height as i32 - margin;
     window.set_position(slint::PhysicalPosition::new(x.max(left), y.max(top)));
 }
 
