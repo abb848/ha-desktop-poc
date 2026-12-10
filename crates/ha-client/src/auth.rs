@@ -3,7 +3,7 @@
 //! Browser sign-in follows HA's OAuth flow for native apps: the app's `client_id` is
 //! `http://127.0.0.1:<port>/` and the redirect is `http://127.0.0.1:<port>/callback` on the same
 //! port, with PKCE (S256). HA requires the same `client_id` to refresh tokens later, so it is
-//! saved together with the refresh token. Verified against HA 2026.12.1 (docs/decisions.md).
+//! saved together with the refresh token. Verified against HA 2026.12.1.
 
 use std::time::Duration;
 

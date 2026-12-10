@@ -1,4 +1,4 @@
-//! The saved Home Assistant login, in the app's own file (owner decision S2 in docs/decisions.md).
+//! The saved Home Assistant login, in the app's own file (owner decision: no OS credential store).
 //! Windows: encrypted with DPAPI for the current user. Linux/macOS: mode 0600.
 //! The contents are never logged.
 

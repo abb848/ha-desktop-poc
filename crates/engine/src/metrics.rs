@@ -1,4 +1,4 @@
-//! Timing records for `docs/measurements.md`, appended as JSON lines.
+//! Timing records for the POC measurements, appended as JSON lines.
 
 use std::io::Write;
 use std::path::Path;

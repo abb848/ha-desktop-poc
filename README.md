@@ -26,7 +26,7 @@ Related repos:
 | 5 | Plugin install from GitHub, Python demo plugin | next |
 | 6 | Linux check and write-up | |
 
-Measurements: [docs/measurements.md](docs/measurements.md). Decisions: [docs/decisions.md](docs/decisions.md).
+Measurements and the decision log are kept outside this repository.
 
 ## Layout
 
@@ -42,7 +42,6 @@ crates/
   modules/notifications/   built-in notifications module (phase 2)
   modules/ha-ui/           built-in HA UI module (phase 3)
 test-plugins/              Rust test plugin (phase 4)
-docs/                      measurements and decisions
 scripts/                   measurement scripts
 ```
 

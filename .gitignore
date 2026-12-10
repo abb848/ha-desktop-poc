@@ -3,3 +3,4 @@
 /crates/ui/app-icon.png
 *.log
 /test-plugins/*/target
+/docs
