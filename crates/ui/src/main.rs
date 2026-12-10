@@ -189,7 +189,7 @@ fn on_engine_message(app: &AppHandle, msg: EngineToUi) -> bool {
         EngineToUi::State(state) => {
             let was_keep_ready = shared.keep_ui_ready();
             let keep_ready = state.settings.keep_ui_ready;
-            if let Some(w) = app.get_webview_window(MAIN) {
+            if let Some(w) = app.get_window(MAIN) {
                 let _ = w.set_theme(window_theme(state.settings.theme));
             }
             // The HA UI module was switched off or the address cleared: remove its view.
@@ -241,8 +241,10 @@ fn current_theme(app: &AppHandle) -> ipc::Theme {
 // ---- main window ----
 
 /// Returns the main window, creating it hidden if needed.
-fn main_window(app: &AppHandle) -> tauri::Result<(WebviewWindow, bool)> {
-    if let Some(w) = app.get_webview_window(MAIN) {
+/// It is a `Window`, not a `WebviewWindow`: once the HA UI view is added it holds two webviews,
+/// and Tauri no longer treats it as a single-webview window.
+fn main_window(app: &AppHandle) -> tauri::Result<(tauri::Window, bool)> {
+    if let Some(w) = app.get_window(MAIN) {
         return Ok((w, false));
     }
     let w = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
@@ -252,7 +254,7 @@ fn main_window(app: &AppHandle) -> tauri::Result<(WebviewWindow, bool)> {
         .theme(window_theme(current_theme(app)))
         .visible(false)
         .build()?;
-    Ok((w, true))
+    Ok((w.as_ref().window(), true))
 }
 
 fn show_main(app: &AppHandle) {
@@ -284,7 +286,7 @@ fn show_main(app: &AppHandle) {
             let mut main = shared.main.lock().unwrap();
             (std::mem::take(&mut main.show_pending), std::mem::take(&mut main.created_for_show))
         };
-        if pending && let Some(w) = app.get_webview_window(MAIN) {
+        if pending && let Some(w) = app.get_window(MAIN) {
             eprintln!("main window page did not report ready, showing it anyway");
             reveal(&w, true);
             let _ = shared.send(UiToEngine::WindowShown { cold });
@@ -292,7 +294,7 @@ fn show_main(app: &AppHandle) {
     });
 }
 
-fn reveal(window: &WebviewWindow, focus: bool) {
+fn reveal(window: &tauri::Window, focus: bool) {
     let _ = window.unminimize();
     let _ = window.show();
     if focus {
@@ -371,10 +373,11 @@ fn place_popup(app: &AppHandle, window: &WebviewWindow, css_height: f64) {
 
 /// The main window's page has loaded and rendered.
 #[tauri::command]
-fn frontend_ready(window: WebviewWindow, shared: tauri::State<'_, Shared>) {
-    if window.label() != MAIN {
+fn frontend_ready(webview: tauri::Webview, shared: tauri::State<'_, Shared>) {
+    if webview.label() != MAIN {
         return;
     }
+    let window = webview.window();
     let mut main = shared.main.lock().unwrap();
     main.ready = true;
     if std::mem::take(&mut main.show_pending) {
@@ -392,8 +395,8 @@ fn get_state(shared: tauri::State<'_, Shared>) -> Option<AppState> {
 
 /// Forwards a request from a page to the engine. Each window may only send its own kinds.
 #[tauri::command]
-fn engine_send(window: WebviewWindow, msg: UiToEngine, shared: tauri::State<'_, Shared>) -> Result<(), String> {
-    let allowed = match window.label() {
+fn engine_send(webview: tauri::Webview, msg: UiToEngine, shared: tauri::State<'_, Shared>) -> Result<(), String> {
+    let allowed = match webview.label() {
         MAIN => matches!(
             msg,
             UiToEngine::GetState
@@ -420,8 +423,8 @@ fn engine_send(window: WebviewWindow, msg: UiToEngine, shared: tauri::State<'_, 
 
 /// The popup page loaded: give it the current content.
 #[tauri::command]
-fn get_popup(window: WebviewWindow, shared: tauri::State<'_, Shared>) -> Option<PopupView> {
-    if window.label() != POPUP {
+fn get_popup(webview: tauri::Webview, shared: tauri::State<'_, Shared>) -> Option<PopupView> {
+    if webview.label() != POPUP {
         return None;
     }
     let mut p = shared.popup.lock().unwrap();
@@ -442,7 +445,7 @@ fn popup_rendered(app: AppHandle, window: WebviewWindow, ids: Vec<String>, heigh
     };
     place_popup(&app, &window, height);
     let was_visible = window.is_visible().unwrap_or(false);
-    reveal(&window, take_focus);
+    reveal(&window.as_ref().window(), take_focus);
     // Windows keeps a window shown without focus behind the active window. Raise it by making it
     // topmost for a moment, then go back to the setting: it ends up in front without staying pinned.
     let always_on_top = shared.popup.lock().unwrap().view.as_ref().is_some_and(|v| v.always_on_top);
@@ -465,7 +468,7 @@ fn popup_rendered(app: AppHandle, window: WebviewWindow, ids: Vec<String>, heigh
 #[allow(clippy::too_many_arguments)]
 async fn ha_view_bounds(
     app: AppHandle,
-    window: WebviewWindow,
+    webview: tauri::Webview,
     visible: bool,
     x: f64,
     y: f64,
@@ -473,7 +476,7 @@ async fn ha_view_bounds(
     height: f64,
     shared: tauri::State<'_, Shared>,
 ) -> Result<(), String> {
-    let r = place_ha_view(&app, &window, visible, x, y, width, height, &shared);
+    let r = place_ha_view(&app, &webview, visible, x, y, width, height, &shared);
     if let Err(e) = &r {
         eprintln!("HA UI view: {e}");
     }
@@ -483,7 +486,7 @@ async fn ha_view_bounds(
 #[allow(clippy::too_many_arguments)]
 fn place_ha_view(
     app: &AppHandle,
-    window: &WebviewWindow,
+    page: &tauri::Webview,
     visible: bool,
     x: f64,
     y: f64,
@@ -491,7 +494,7 @@ fn place_ha_view(
     height: f64,
     shared: &Shared,
 ) -> Result<(), String> {
-    if window.label() != MAIN {
+    if page.label() != MAIN {
         return Err("not allowed from this window".into());
     }
     if !visible {
@@ -542,7 +545,7 @@ fn place_ha_view(
                 let _ = to_engine.send(UiToEngine::HaUiLoaded { ms, window_cold });
             }
         });
-    let main = window.as_ref().window();
+    let main = page.window();
     main.add_child(builder, bounds.position, bounds.size).map_err(|e| e.to_string())?;
     drop(ha);
     Ok(())

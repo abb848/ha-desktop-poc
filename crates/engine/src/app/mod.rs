@@ -571,7 +571,7 @@ impl Engine {
             Ok(p) => p.with_file_name(UI_EXE),
             Err(e) => return error!("cannot locate engine executable: {e}"),
         };
-        let mut child = match Command::new(&exe).arg("--from-engine").spawn() {
+        let mut child = match Command::new(&exe).arg("--from-engine").stderr(std::process::Stdio::piped()).spawn() {
             Ok(c) => c,
             Err(e) => {
                 error!(exe = %exe.display(), "starting ui process failed: {e}");
@@ -579,6 +579,16 @@ impl Engine {
                 return;
             }
         };
+        // The ui process has no console: copy what it reports into the engine log.
+        if let Some(stderr) = child.stderr.take() {
+            tokio::spawn(async move {
+                use tokio::io::AsyncBufReadExt;
+                let mut lines = tokio::io::BufReader::new(stderr).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    warn!(target: "ui", "{line}");
+                }
+            });
+        }
         self.ui_generation += 1;
         let generation = self.ui_generation;
         let pid = child.id();
