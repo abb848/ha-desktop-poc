@@ -103,6 +103,8 @@ for (const id of ["ha_url", "desktop_name", "start_with_os", "keep_ui_ready"]) {
 
 function renderSettings() {
   const s = state.settings;
+  document.documentElement.dataset.theme = s.theme;
+  $("theme").value = s.theme;
   if (!settingsDirty) {
     $("ha_url").value = s.ha_url || "";
     $("desktop_name").value = s.desktop_name;
@@ -111,6 +113,12 @@ function renderSettings() {
   }
   $("about").textContent = `Engine ${state.engine.version} (pid ${state.engine.pid}, ${state.engine.platform}) · Desktop id ${s.client_id}`;
 }
+
+// The theme applies at once, without Save.
+$("theme").addEventListener("change", () => {
+  document.documentElement.dataset.theme = $("theme").value;
+  send({ type: "update_settings", patch: { theme: $("theme").value } });
+});
 
 $("settings-form").addEventListener("submit", async (ev) => {
   ev.preventDefault();

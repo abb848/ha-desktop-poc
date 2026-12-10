@@ -158,7 +158,12 @@ impl Engine {
 
     pub(super) fn popup_view(&self) -> PopupView {
         let s = &self.settings.current.notifications;
-        PopupView { items: self.notify.popup.clone(), take_focus: s.popup_take_focus, always_on_top: s.popup_always_on_top }
+        PopupView {
+            items: self.notify.popup.clone(),
+            take_focus: s.popup_take_focus,
+            always_on_top: s.popup_always_on_top,
+            theme: self.settings.current.theme,
+        }
     }
 
     /// Sends the popup to the ui, starting the ui process if needed (option A).

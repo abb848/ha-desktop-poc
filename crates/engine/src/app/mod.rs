@@ -417,6 +417,7 @@ impl Engine {
         let keep_ready_turned_on = next.keep_ui_ready && !self.settings.current.keep_ui_ready;
         let url_changed = next.ha_url != self.settings.current.ha_url;
         let name_changed = next.desktop_name != self.settings.current.desktop_name;
+        let theme_changed = next.theme != self.settings.current.theme;
         if url_changed && (self.ha.creds.is_some() || self.ha.sign_in.is_some()) {
             // The login belongs to the old address. Sign out there first.
             self.sign_out(Some("The Home Assistant address changed. Sign in again.".into()));
@@ -432,6 +433,9 @@ impl Engine {
         }
         if keep_ready_turned_on {
             self.ensure_ui();
+        }
+        if theme_changed && !self.notify.popup.is_empty() {
+            self.push_popup();
         }
     }
 

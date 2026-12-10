@@ -19,6 +19,7 @@ function send(msg) {
 }
 
 function render(view) {
+  if (view && view.theme) document.documentElement.dataset.theme = view.theme;
   list.replaceChildren();
   const items = view ? view.items : [];
   // Newest first.

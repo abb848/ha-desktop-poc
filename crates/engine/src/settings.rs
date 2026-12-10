@@ -16,6 +16,7 @@ pub struct Settings {
     pub desktop_name: String,
     pub start_with_os: bool,
     pub keep_ui_ready: bool,
+    pub theme: ipc::Theme,
     /// Module id -> enabled. Missing entries use the module's default.
     pub modules: BTreeMap<String, bool>,
     pub notifications: module_notifications::NotificationSettings,
@@ -29,6 +30,7 @@ impl Default for Settings {
             desktop_name: crate::platform::hostname(),
             start_with_os: false,
             keep_ui_ready: false,
+            theme: ipc::Theme::System,
             modules: BTreeMap::new(),
             notifications: Default::default(),
         }
@@ -76,6 +78,7 @@ impl SettingsStore {
             desktop_name: s.desktop_name.clone(),
             start_with_os: s.start_with_os,
             keep_ui_ready: s.keep_ui_ready,
+            theme: s.theme,
         }
     }
 }
@@ -98,6 +101,9 @@ pub fn apply_patch(current: &Settings, patch: &SettingsPatch) -> Result<Settings
     }
     if let Some(v) = patch.keep_ui_ready {
         next.keep_ui_ready = v;
+    }
+    if let Some(v) = patch.theme {
+        next.theme = v;
     }
     Ok(next)
 }

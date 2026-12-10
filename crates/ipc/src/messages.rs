@@ -94,6 +94,17 @@ pub struct SettingsView {
     pub desktop_name: String,
     pub start_with_os: bool,
     pub keep_ui_ready: bool,
+    pub theme: Theme,
+}
+
+/// Colour scheme of the app's windows. `System` follows the OS setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    #[default]
+    System,
+    Light,
+    Dark,
 }
 
 /// Partial settings update from the ui. `None` fields are left unchanged.
@@ -103,6 +114,7 @@ pub struct SettingsPatch {
     pub desktop_name: Option<String>,
     pub start_with_os: Option<bool>,
     pub keep_ui_ready: Option<bool>,
+    pub theme: Option<Theme>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -198,6 +210,7 @@ pub struct PopupView {
     pub items: Vec<PopupItem>,
     pub take_focus: bool,
     pub always_on_top: bool,
+    pub theme: Theme,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

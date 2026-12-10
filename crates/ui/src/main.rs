@@ -166,6 +166,9 @@ fn on_engine_message(app: &AppHandle, msg: EngineToUi) -> bool {
         EngineToUi::State(state) => {
             let was_keep_ready = shared.keep_ui_ready();
             let keep_ready = state.settings.keep_ui_ready;
+            if let Some(w) = app.get_webview_window(MAIN) {
+                let _ = w.set_theme(window_theme(state.settings.theme));
+            }
             let _ = app.emit_to(MAIN, "engine://state", &state);
             *shared.state.lock().unwrap() = Some(state);
             let visible = app.webview_windows().values().any(|w| w.is_visible().unwrap_or(false));
@@ -192,6 +195,18 @@ fn on_engine_message(app: &AppHandle, msg: EngineToUi) -> bool {
     true
 }
 
+fn window_theme(theme: ipc::Theme) -> Option<tauri::Theme> {
+    match theme {
+        ipc::Theme::System => None,
+        ipc::Theme::Light => Some(tauri::Theme::Light),
+        ipc::Theme::Dark => Some(tauri::Theme::Dark),
+    }
+}
+
+fn current_theme(app: &AppHandle) -> ipc::Theme {
+    app.state::<Shared>().state.lock().unwrap().as_ref().map(|s| s.settings.theme).unwrap_or_default()
+}
+
 // ---- main window ----
 
 /// Returns the main window, creating it hidden if needed.
@@ -203,6 +218,7 @@ fn main_window(app: &AppHandle) -> tauri::Result<(WebviewWindow, bool)> {
         .title("HA Desktop")
         .inner_size(1000.0, 700.0)
         .min_inner_size(640.0, 480.0)
+        .theme(window_theme(current_theme(app)))
         .visible(false)
         .build()?;
     Ok((w, true))
@@ -258,6 +274,7 @@ fn popup_window(app: &AppHandle, take_focus: bool) -> tauri::Result<(WebviewWind
     let w = WebviewWindowBuilder::new(app, POPUP, WebviewUrl::App("popup.html".into()))
         .title("HA Desktop notifications")
         .inner_size(POPUP_WIDTH, 160.0)
+        .theme(window_theme(current_theme(app)))
         .decorations(false)
         .resizable(false)
         .maximizable(false)
@@ -287,6 +304,7 @@ fn update_popup(app: &AppHandle, view: PopupView) {
         Ok(w) => w,
         Err(e) => return eprintln!("creating the popup failed: {e}"),
     };
+    let _ = window.set_theme(window_theme(view.theme));
     let _ = window.set_always_on_top(view.always_on_top);
     let mut p = shared.popup.lock().unwrap();
     p.created |= created;
