@@ -147,7 +147,7 @@ impl Engine {
     }
 
     fn add_to_popup(&mut self, id: String, title: String, message: String, received_at: SystemTime) {
-        let process_cold = self.ui.is_none();
+        let process_cold = !self.native_popup && self.ui.is_none();
         self.notify.popup.push(PopupItem { id: id.clone(), title: Some(title), message, received: local_time(received_at) });
         if self.notify.popup.len() > POPUP_MAX {
             let removed = self.notify.popup.remove(0);
@@ -175,8 +175,28 @@ impl Engine {
         }
     }
 
-    /// Sends the popup to the ui, starting the ui process if needed (option A).
+    /// Sends the popup to the native popup (option B), or to the ui process (option A fallback).
     pub(super) fn push_popup(&mut self) {
+        if self.native_popup {
+            let s = &self.settings.current.notifications;
+            let dark = match self.settings.current.theme {
+                ipc::Theme::Dark => true,
+                ipc::Theme::Light => false,
+                ipc::Theme::System => native::system_prefers_dark(),
+            };
+            let content = module_notifications::popup::PopupContent {
+                items: self.notify.popup.clone(),
+                take_focus: s.popup_take_focus,
+                always_on_top: s.popup_always_on_top,
+                dark,
+            };
+            let events = self.events.clone();
+            module_notifications::popup::show(
+                content,
+                Box::new(move |ids, created| drop(events.send(Event::NativePopupShown { ids, created }))),
+            );
+            return;
+        }
         if !self.send_ui(EngineToUi::Popup(self.popup_view())) && !self.notify.popup.is_empty() {
             self.ensure_ui(); // the popup is sent on hello
         }
@@ -196,6 +216,7 @@ impl Engine {
                     ms,
                     json!({
                         "id": id,
+                        "renderer": if self.native_popup { "native" } else { "webview" },
                         "ui_process_cold": process_cold,
                         "window_cold": window_cold,
                         "keep_ui_ready": self.settings.current.keep_ui_ready,

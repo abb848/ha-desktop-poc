@@ -51,3 +51,17 @@ pub fn show(title: &str, message: &str) -> Result<(), String> {
         .show()
         .map_err(|e| e.to_string())
 }
+
+/// Whether Windows apps are set to dark mode (Settings > Personalisation > Colours).
+pub fn system_prefers_dark() -> bool {
+    use windows_sys::Win32::System::Registry::{RRF_RT_REG_DWORD, RegGetValueW};
+    let key = wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+    let name = wide("AppsUseLightTheme");
+    let mut value: u32 = 1;
+    let mut size = 4u32;
+    // SAFETY: NUL-terminated strings; the output buffer is a u32 of the given size.
+    let status = unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), (&mut value as *mut u32).cast(), &mut size)
+    };
+    status == ERROR_SUCCESS && value == 0
+}

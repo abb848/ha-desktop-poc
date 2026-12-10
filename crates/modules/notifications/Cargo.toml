@@ -10,10 +10,14 @@ ipc.workspace = true
 serde.workspace = true
 tracing.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
+slint = { version = "1.19", default-features = false, features = ["std", "backend-winit", "renderer-software", "compat-1-2", "unstable-winit-030"] }
+
+[build-dependencies]
+slint-build = "1.19"
 
 [target.'cfg(windows)'.dependencies]
 tauri-winrt-notification = "0.8"
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Registry"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Registry", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(not(windows))'.dependencies]
 notify-rust = "4"

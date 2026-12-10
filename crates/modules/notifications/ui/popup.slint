@@ -1,0 +1,152 @@
+// The custom notification popup (option B: drawn by the engine, no browser engine).
+// Colours follow Home Assistant's light and dark themes. All text is plain text.
+
+export struct PopupEntry {
+    id: string,
+    title: string,
+    message: string,
+    received: string,
+    // Long messages are cut to 3 lines until expanded.
+    long: bool,
+    expanded: bool,
+}
+
+component Link inherits Rectangle {
+    in property <string> text;
+    in property <color> link-color;
+    callback clicked();
+    width: label.preferred-width + 8px;
+    height: label.preferred-height + 4px;
+    label := Text {
+        text: root.text;
+        color: root.link-color;
+        font-size: 13px;
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component PopupWindow inherits Window {
+    in property <[PopupEntry]> entries;
+    in property <int> hidden-count;
+    in property <bool> dark;
+    callback dismiss(string);
+    callback clear-all();
+    callback expand(string);
+    // Height the content needs, so Rust can size the window.
+    out property <length> content-height: layout.preferred-height;
+
+    property <color> bg: dark ? #1c1c1c : #ffffff;
+    property <color> border: dark ? #474747 : #c7c7c7;
+    property <color> line: dark ? #2e2e2e : #e0e0e0;
+    property <color> text-color: dark ? #e1e1e1 : #212121;
+    property <color> muted: dark ? #9b9b9b : #727272;
+    property <color> link: dark ? #03a9f4 : #0288d1;
+
+    title: "HA Desktop notifications";
+    no-frame: true;
+    width: 380px;
+    background: bg;
+    default-font-size: 14px;
+
+    Rectangle {
+        border-width: 1px;
+        border-color: border;
+    }
+
+    layout := VerticalLayout {
+        alignment: start;
+        Rectangle { height: 3px; background: #03a9f4; }
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 8px;
+            padding-top: 6px;
+            padding-bottom: 6px;
+            Text {
+                text: "HA Desktop";
+                color: text-color;
+                font-weight: 600;
+                font-size: 13px;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            Link {
+                text: "Clear all";
+                link-color: link;
+                clicked => { root.clear-all(); }
+            }
+        }
+        Rectangle { height: 1px; background: line; }
+
+        for entry[i] in entries: VerticalLayout {
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 8px;
+                padding-top: 10px;
+                padding-bottom: 10px;
+                spacing: 8px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    Text {
+                        text: entry.title;
+                        color: text-color;
+                        font-weight: 600;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: entry.message;
+                        color: text-color;
+                        wrap: word-wrap;
+                        overflow: elide;
+                        max-height: entry.long && !entry.expanded ? 3 * 19px : 2000px;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        Text {
+                            text: entry.received;
+                            color: muted;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                        }
+                        if entry.long && !entry.expanded: Link {
+                            text: "Show more";
+                            link-color: link;
+                            clicked => { root.expand(entry.id); }
+                        }
+                    }
+                }
+                Rectangle {
+                    width: 22px;
+                    height: 22px;
+                    y: 0;
+                    close-label := Text {
+                        text: "×";
+                        font-size: 18px;
+                        color: close-area.has-hover ? text-color : muted;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    close-area := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.dismiss(entry.id); }
+                    }
+                }
+            }
+            if i < entries.length - 1 || hidden-count > 0: Rectangle { height: 1px; background: line; }
+        }
+
+        if hidden-count > 0: HorizontalLayout {
+            padding: 8px;
+            padding-left: 12px;
+            Text {
+                text: "and " + hidden-count + " older";
+                color: muted;
+                font-size: 12px;
+            }
+        }
+    }
+}

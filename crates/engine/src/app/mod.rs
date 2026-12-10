@@ -51,6 +51,9 @@ enum Event {
     Tray(crate::tray::TrayAction),
     /// A popup notification's display time ran out.
     PopupExpired(String),
+    /// The native popup is on screen with these ids.
+    NativePopupShown { ids: Vec<String>, created: bool },
+    NativePopupAction(module_notifications::popup::PopupAction),
 }
 
 struct Conn {
@@ -89,6 +92,8 @@ struct Engine {
     notify: notify::NotifyState,
     tray: Option<crate::tray::Tray>,
     tray_shown: std::cell::RefCell<Option<crate::tray::TrayStatus>>,
+    /// The custom popup is drawn natively by the engine (option B); otherwise by the ui process.
+    native_popup: bool,
 }
 
 pub async fn run(mut listener: Listener, paths: Paths, args: Args) -> Result<()> {
@@ -133,7 +138,13 @@ pub async fn run(mut listener: Listener, paths: Paths, args: Args) -> Result<()>
         notify: notify::NotifyState::new(),
         tray: None,
         tray_shown: Default::default(),
+        native_popup: false,
     };
+    let popup_events = engine.events.clone();
+    match module_notifications::popup::start(std::sync::Arc::new(move |a| drop(popup_events.send(Event::NativePopupAction(a))))) {
+        Ok(()) => engine.native_popup = true,
+        Err(e) => warn!("native popup unavailable, using the ui process for popups: {e}"),
+    }
     engine.restart_ha();
     let tray_events = engine.events.clone();
     engine.tray = crate::tray::spawn(move |a| drop(tray_events.send(Event::Tray(a))), engine.tray_status());
@@ -151,6 +162,9 @@ pub async fn run(mut listener: Listener, paths: Paths, args: Args) -> Result<()>
         }
     }
     engine.shutdown_ui(&mut rx).await;
+    if engine.native_popup {
+        module_notifications::popup::stop();
+    }
     if let Some(tray) = engine.tray.take() {
         tray.shutdown();
     }
@@ -186,6 +200,11 @@ impl Engine {
             }
             Event::Refresh => self.broadcast_state(),
             Event::PopupExpired(id) => self.dismiss_popup_item(&id),
+            Event::NativePopupShown { ids, created } => self.on_popup_shown(ids, created),
+            Event::NativePopupAction(action) => match action {
+                module_notifications::popup::PopupAction::Dismiss(id) => self.dismiss_popup_item(&id),
+                module_notifications::popup::PopupAction::Clear => self.clear_popup(),
+            },
             Event::Tray(action) => {
                 use crate::tray::TrayAction;
                 match action {
