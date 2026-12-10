@@ -3,15 +3,17 @@
 A proof of concept for a modular Home Assistant desktop app. It is an experiment to make
 the idea concrete for discussion and design work, not a product.
 
-- The app is a framework: everything it does comes from **modules** that can be switched on or off.
+- The app is a framework: everything it does comes from **plugins** (sandboxed WebAssembly), except
+  the HA UI, which is built in. Plugins are installed from GitHub or ship with the app.
 - An always-running **engine** (Rust, no browser engine) holds the Home Assistant connection,
-  modules, plugins and settings.
+  plugins and settings.
 - A separate **ui** process (Tauri 2) starts only when something needs to be shown and exits
   when nothing is shown, unless "Keep UI ready" is on.
 
 Related repos:
 
 - [ha-desktop-poc-integration](https://github.com/abb848/ha-desktop-poc-integration): the Home Assistant custom integration
+- [ha-desktop-poc-notifications](https://github.com/abb848/ha-desktop-poc-notifications): the notifications plugin (Rust)
 - [ha-desktop-poc-demo-plugin](https://github.com/abb848/ha-desktop-poc-demo-plugin): the Python demo plugin
 
 ## Status
@@ -20,11 +22,11 @@ Related repos:
 |---|---|---|
 | 0 | Skeleton: engine and ui processes, IPC, single instance, main window, measurements | done |
 | 1 | Home Assistant integration (separate repo) | done |
-| 2 | HA connection, browser sign-in, notifications module (native and custom popup) | done |
+| 2 | HA connection, browser sign-in, notifications (native and custom popup; now a plugin) | done |
 | 3 | HA UI module (HA frontend in the main window) | done |
 | 4 | Plugin API (WIT), Wasm plugin host, Rust test plugin | done |
-| 5 | Plugin install from GitHub, Python demo plugin | next |
-| 6 | Linux check and write-up | |
+| 5 | Plugin install from GitHub, Python demo plugin | done |
+| 6 | Linux check and write-up | next |
 
 Measurements and the decision log are kept outside this repository.
 
@@ -39,11 +41,21 @@ crates/
   ipc/                     engine <-> ui messages and local transport
   plugin-host/             Wasm runtime, permissions, plugin lifecycle (phase 4)
   ha-client/               HA WebSocket client (phase 2)
-  modules/notifications/   built-in notifications module (phase 2)
+  display/                 notification display service: Windows toasts and the native popup
   modules/ha-ui/           built-in HA UI module (phase 3)
 test-plugins/              Rust test plugin (phase 4)
-scripts/                   measurement scripts
+scripts/                   live tests, measurements, ship-plugin.py
 ```
+
+## Plugins
+
+Installed plugins live in `%LOCALAPPDATA%\abb848\HA Desktop POC\data\plugins\<id>\`
+(`plugin.wasm`, `plugin.json` with what you approved, `storage.json` with the plugin's own data).
+
+Plugins that ship with the app are in `plugins\<id>\` next to the executable (`plugin.wasm` and
+`plugin.json`). They come approved and on; they can be switched off but not removed, and your changes
+are kept in the data folder above. Installing a newer version from GitHub replaces the shipped one.
+To ship one with a build: `python scripts\ship-plugin.py <plugin.wasm> --manifest <ha-desktop-plugins.json>`.
 
 ## Build and run
 
