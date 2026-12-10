@@ -121,3 +121,19 @@ main.bleed .error { margin: 8px; }
 #page-ha-ui[hidden] { display: none; }
 #ha-frame { flex: 1; display: flex; align-items: center; justify-content: center; background: var(--bg); }
 
+.plugin-list { list-style: none; padding: 0; max-width: 720px; }
+.plugin-list li.plugin { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 12px 16px; margin-bottom: 12px; }
+.plugin .head { display: flex; align-items: center; gap: 16px; }
+.plugin .head .text { flex: 1; }
+.plugin .name { font-weight: 600; }
+.plugin .status-failed, .plugin .status-needs_approval { color: var(--danger); }
+.plugin .status-running { color: #4caf50; }
+.perms { list-style: none; padding: 0; margin: 0; }
+.perms li { display: flex; align-items: center; gap: 8px; padding: 3px 0; }
+.perms li span { flex: 1; }
+.small-btn { padding: 2px 10px; font-size: 12px; }
+.danger-btn { color: var(--danger); }
+pre.log { white-space: pre-wrap; font-size: 12px; max-height: 240px; overflow: auto; background: var(--status); padding: 8px; border-radius: 6px; }
+.kv { display: flex; align-items: center; gap: 16px; max-width: 520px; padding: 6px 0; border-bottom: 1px solid var(--border); }
+.kv .k { flex: 1; }
+.kv .v { font-weight: 600; }

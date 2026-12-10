@@ -2,3 +2,4 @@
 /crates/ui/gen
 /crates/ui/app-icon.png
 *.log
+/test-plugins/*/target

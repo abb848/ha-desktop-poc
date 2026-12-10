@@ -34,6 +34,8 @@ pub struct Config {
     pub platform: String,
     pub app_version: String,
     pub subscribe_notifications: bool,
+    /// Load all entity states after connecting and follow state changes (for plugins).
+    pub subscribe_states: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -53,6 +55,10 @@ pub enum Event {
     /// The task has stopped.
     Fatal(String),
     Notification { notification: Notification, received_at: SystemTime },
+    /// All entity states (HA's state objects), sent after each (re)connect when `subscribe_states`.
+    States(Vec<Value>),
+    /// A `state_changed` event's `data` (`entity_id`, `new_state`, `old_state`).
+    StateChanged(Value),
 }
 
 enum Command {
@@ -307,6 +313,28 @@ async fn session(
         None
     };
 
+    let states_sub = if config.subscribe_states {
+        let id = next_id;
+        next_id += 1;
+        retry!(send_json(&mut ws, &json!({ "id": id, "type": "subscribe_events", "event_type": "state_changed" })).await);
+        if let Err((code, msg)) = retry!(result_of(&mut ws, id).await) {
+            return Outcome::Retry { error: format!("state subscription: {code}: {msg}"), was_up: false };
+        }
+        let get = next_id;
+        next_id += 1;
+        retry!(send_json(&mut ws, &json!({ "id": get, "type": "get_states" })).await);
+        match retry!(result_of(&mut ws, get).await) {
+            Ok(Value::Array(states)) => {
+                let _ = events.send(Event::States(states));
+            }
+            Ok(_) => {}
+            Err((code, msg)) => return Outcome::Retry { error: format!("get_states: {code}: {msg}"), was_up: false },
+        }
+        Some(id)
+    } else {
+        None
+    };
+
     info!(%ha_version, device = %registration.name, "connected to Home Assistant");
     let _ = events.send(Event::Connected { ha_version, registration });
 
@@ -336,6 +364,9 @@ async fn session(
                             Ok(notification) => { let _ = events.send(Event::Notification { notification, received_at: SystemTime::now() }); }
                             Err(e) => warn!("ignoring malformed notification: {e}"),
                         }
+                    }
+                    Some("event") if id.is_some() && id == states_sub => {
+                        let _ = events.send(Event::StateChanged(v["event"]["data"].clone()));
                     }
                     Some("result") if id.is_some() && id == sub_id => {
                         let code = v["error"]["code"].as_str().unwrap_or("unknown");
@@ -458,6 +489,7 @@ mod tests {
             platform: "windows".into(),
             app_version: "0.1.0".into(),
             subscribe_notifications: true,
+            subscribe_states: false,
         }
     }
 

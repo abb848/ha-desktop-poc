@@ -5,6 +5,7 @@
 //! API so it uses the same interface as plugins.
 
 pub mod native;
+pub mod plugin;
 pub mod popup;
 
 use std::collections::{HashSet, VecDeque};

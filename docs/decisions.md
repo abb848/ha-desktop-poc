@@ -352,3 +352,56 @@ Each entry: what, why, alternatives. Newest phase last.
 - **What:** when the HA UI module is on and an address is set, the main window opens on the HA page. Otherwise on
   Settings (not connected) or Modules.
 - **Why:** design 1/reasoning 1: "install it, and HA opens inside the app".
+
+## Phase 4
+
+### P4-1. Plugin API (`wit/plugin.wit`)
+
+- **What:** WIT package `ha-desktop:plugin@0.1.0`, world `plugin`. Host functions: `log`, `get-state`,
+  `call-service`, `show-notification`, `set-page`, `storage-get/set`. Guest functions: `describe` (settings fields),
+  `init(settings)`, `on-event`, `on-ui-action`, `shutdown`. Events: `state-changed`, `connection`, `notification`.
+  Declarative UI widgets: heading, text, note, value, toggle, button, list. Settings fields: text, entity (with domains).
+- **Why:** the design's lifecycle (8.3) plus `describe`, so the app can show a settings form before the plugin
+  runs. The demo plugin's "entity chosen in settings" needs settings in the API.
+
+### P4-2. Permission grammar
+
+- `ha.read:<patterns>`, `ha.call:<domain.service>[@<patterns>]`, `ha.events:state_changed`, `notify.show`,
+  `ui.pages`, `ui.tray`. Patterns: entity id, one `*` glob, or `$<setting>` for the entity chosen in that setting
+  (the design's "ha.read:<entity chosen in settings>"). A call without `@targets` may only be made without a target.
+  Every permission has a plain-words description for the approval prompt.
+- Checked on every host call in the plugin's thread before anything reaches the engine; refusals are logged in the
+  plugin's log.
+
+### P4-3. Runtime
+
+- **What:** wasmtime 51 with the component model; one thread per plugin; WASI p2 linked with an empty context (no
+  folders, environment, arguments, network or console), because components built from Python import WASI. Limits:
+  256 MB memory; each call into a plugin must finish within 10 s (epoch interruption), otherwise the plugin is stopped
+  and marked failed. Compiled code is cached next to the plugin (`plugin.cwasm`).
+- **Why:** design 8.6 asks for basic failure isolation; a deadline is what makes "a plugin that hangs" recoverable
+  without a separate process. Proper resource limits with user override stay post-POC.
+- **Engine side:** entity states are kept in memory from `get_states` plus a `state_changed` subscription, only while
+  a plugin is enabled; `get-state` answers from there. `state_changed` for all entities can be chatty on large
+  systems; a filtered subscription (`subscribe_entities` with ids) is a later improvement.
+
+### P4-4. Installed plugin layout and approval
+
+- `<data>/plugins/<id>/plugin.json` (requested vs granted permissions, enabled, settings, source, sha256),
+  `plugin.wasm`, `plugin.cwasm`, `storage.json` (64 KB). A plugin runs only when everything it requests is granted.
+  Revoking one permission stops it and shows "Needs your approval". Changing settings restarts it.
+
+### P4-5. Notifications module on the plugin interface
+
+- **What:** `module_notifications::plugin::NotificationsPlugin` implements the native form of the same interface
+  (`plugin_host::native::{NativePlugin, HostApi}`, with types generated from the WIT). The engine sends each
+  notification as an `on-event(notification)`; the module applies de-duplication and pause and calls
+  `show-notification`. Showing (toast or popup) is a host service. Plugins' `show-notification` calls go through the
+  module too, so pause and style apply to them.
+- **Not ported:** the module's settings page stays built into the main window (richer than the declarative widgets).
+
+### P4-6. Plugin pages and manager in the main window
+
+- Plugin pages appear in the sidebar under the modules and are drawn by the app from the widget data (plain text
+  only). The Plugins page shows status, errors in plain words, permissions with Revoke and Approve, settings (entity
+  fields suggest entity ids from HA), enable/disable, remove and the plugin's log.

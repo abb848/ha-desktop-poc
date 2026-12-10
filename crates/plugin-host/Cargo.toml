@@ -1,9 +1,18 @@
 [package]
 name = "plugin-host"
-description = "Wasm plugin runtime, permissions and plugin lifecycle (phase 4)."
+description = "Wasm runtime, permissions and plugin lifecycle"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
+ipc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tokio.workspace = true
+wasmtime = { version = "51", default-features = false, features = ["component-model", "cranelift", "runtime", "std", "parallel-compilation", "cache"] }
+wasmtime-wasi = { version = "51", default-features = false, features = [] }
 
+[dev-dependencies]
+tempfile = "3"

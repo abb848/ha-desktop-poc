@@ -87,7 +87,9 @@ impl Engine {
             platform: std::env::consts::OS.to_string(),
             app_version: env!("CARGO_PKG_VERSION").to_string(),
             subscribe_notifications: self.module_enabled("notifications"),
+            subscribe_states: self.plugins.wants_states(),
         };
+        self.ha_states_subscribed = config.subscribe_states;
         let (tx, mut rx) = mpsc::unbounded_channel();
         let handle = ha_client::spawn(config, tx);
         let generation = self.ha.generation;
@@ -121,6 +123,15 @@ impl Engine {
                 v.ha_version = Some(ha_version);
                 v.device_name = Some(registration.name);
                 v.notify_entity = registration.entity_ids.get("notify").cloned();
+            }
+            HaEvent::States(states) => {
+                self.on_ha_states(states);
+                return;
+            }
+            HaEvent::StateChanged(data) => {
+                // Frequent: no state broadcast here (plugins update their pages themselves).
+                self.on_ha_state_changed(data);
+                return;
             }
             HaEvent::Disconnected { error, retry_in } => {
                 let detail = format!("{error}. Trying again in {} s.", retry_in.as_secs().max(1));

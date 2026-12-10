@@ -22,8 +22,8 @@ Related repos:
 | 1 | Home Assistant integration (separate repo) | done |
 | 2 | HA connection, browser sign-in, notifications module (native and custom popup) | done |
 | 3 | HA UI module (HA frontend in the main window) | done |
-| 4 | Plugin API (WIT) and Wasm plugin host | next |
-| 5 | Plugin install from GitHub, Python demo plugin | |
+| 4 | Plugin API (WIT), Wasm plugin host, Rust test plugin | done |
+| 5 | Plugin install from GitHub, Python demo plugin | next |
 | 6 | Linux check and write-up | |
 
 Measurements: [docs/measurements.md](docs/measurements.md). Decisions: [docs/decisions.md](docs/decisions.md).

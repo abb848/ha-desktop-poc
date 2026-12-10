@@ -2,6 +2,7 @@
 
 mod ha;
 mod notify;
+mod plugins;
 
 use std::collections::HashMap;
 use std::process::ExitStatus;
@@ -56,6 +57,7 @@ enum Event {
     NativePopupAction(module_notifications::popup::PopupAction),
     /// The OS reported a network change (debounced).
     NetworkChanged,
+    Plugin(plugin_host::PluginMsg),
 }
 
 struct Conn {
@@ -98,12 +100,16 @@ struct Engine {
     native_popup: bool,
     /// When the main window was last asked to open (for the HA UI load time).
     last_open_request: Option<Instant>,
+    plugins: plugins::PluginsState,
+    /// The running HA connection follows entity states (for plugins).
+    ha_states_subscribed: bool,
 }
 
 pub async fn run(mut listener: Listener, paths: Paths, args: Args) -> Result<()> {
     let settings = SettingsStore::load(&paths.settings_file())?;
     info!(client_id = %settings.current.client_id, "settings loaded");
     let creds_store = CredentialStore::new(&paths.config_dir);
+    let paths_data_dir = paths.data_dir.clone();
     let creds = creds_store.load().unwrap_or_else(|e| {
         warn!("saved login could not be read, signing in is needed: {e}");
         None
@@ -144,12 +150,16 @@ pub async fn run(mut listener: Listener, paths: Paths, args: Args) -> Result<()>
         tray_shown: Default::default(),
         native_popup: false,
         last_open_request: None,
+        plugins: plugins::PluginsState::new(&paths_data_dir),
+        ha_states_subscribed: false,
     };
     let popup_events = engine.events.clone();
     match module_notifications::popup::start(std::sync::Arc::new(move |a| drop(popup_events.send(Event::NativePopupAction(a))))) {
         Ok(()) => engine.native_popup = true,
         Err(e) => warn!("native popup unavailable, using the ui process for popups: {e}"),
     }
+    engine.init_notifications_module();
+    engine.load_plugins();
     engine.restart_ha();
     let net_events = engine.events.clone();
     let mut net = platform::netwatch::watch();
@@ -214,6 +224,7 @@ impl Engine {
             }
             Event::Refresh => self.broadcast_state(),
             Event::PopupExpired(id) => self.dismiss_popup_item(&id),
+            Event::Plugin(msg) => self.on_plugin_msg(msg),
             Event::NetworkChanged => {
                 if let Some((_, h)) = &self.ha.handle {
                     info!("network changed, checking the Home Assistant connection");
@@ -434,6 +445,12 @@ impl Engine {
             UiToEngine::ResumeNotifications => self.pause_notifications(None),
             UiToEngine::TestNotification => self.test_notification(),
             UiToEngine::PopupShown { ids, cold } if role == Some(Role::Ui) => self.on_popup_shown(ids, cold),
+            UiToEngine::PluginUiAction { plugin, page, widget, toggled } => self.plugin_ui_action(&plugin, page, widget, toggled),
+            UiToEngine::PluginSetEnabled { plugin, enabled } => self.plugin_set_enabled(&plugin, enabled),
+            UiToEngine::PluginApprove { plugin } => self.plugin_approve(&plugin),
+            UiToEngine::PluginRevoke { plugin, permission } => self.plugin_revoke(&plugin, &permission),
+            UiToEngine::PluginSaveSettings { plugin, values } => self.plugin_save_settings(&plugin, values),
+            UiToEngine::PluginRemove { plugin } => self.plugin_remove(&plugin),
             UiToEngine::HaUiLoaded { ms, window_cold } if role == Some(Role::Ui) => {
                 // Measure from the open request (the click), like main_window_open. Only right after
                 // an open: a view recreated later (module switched back on) is not an open time.
@@ -554,6 +571,8 @@ impl Engine {
             modules: modules::infos(&self.settings.current.modules),
             ha: self.ha.view.clone(),
             notifications: self.notifications_view(),
+            plugins: self.plugin_views(),
+            entity_ids: if self.plugins.entries.is_empty() { Vec::new() } else { self.entity_ids() },
         }
     }
 

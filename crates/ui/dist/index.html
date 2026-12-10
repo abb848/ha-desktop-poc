@@ -12,6 +12,7 @@
     <ul id="nav-modules"></ul>
     <ul>
       <li><button data-page="modules" class="nav-item">Modules</button></li>
+      <li><button data-page="plugins" class="nav-item">Plugins</button></li>
       <li><button data-page="settings" class="nav-item">Settings</button></li>
     </ul>
     <div class="spacer"></div>
@@ -108,6 +109,16 @@
 
     <section id="page-ha-ui" class="page" hidden>
       <div id="ha-frame"><p class="muted" id="ha-frame-message">Loading Home Assistant…</p></div>
+    </section>
+
+    <section id="page-plugins" class="page" hidden>
+      <h1>Plugins</h1>
+      <p class="muted">Plugins run in a sandbox and can only do what you approve here.</p>
+      <ul id="plugin-list" class="plugin-list"></ul>
+    </section>
+
+    <section id="page-plugin" class="page" hidden>
+      <div id="plugin-page"></div>
     </section>
 
     <section id="page-module" class="page" hidden>

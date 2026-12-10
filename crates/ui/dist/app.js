@@ -65,13 +65,15 @@ window.addEventListener("focus", () => haVisible && reportHaBounds());
 
 function showPage(page, moduleId) {
   currentPage = moduleId ? `module:${moduleId}` : page;
-  const section = moduleId && modulePages[moduleId] ? modulePages[moduleId] : page;
+  const section = page.startsWith("plugin:") ? "plugin" : moduleId && modulePages[moduleId] ? modulePages[moduleId] : page;
   for (const s of document.querySelectorAll(".page")) s.hidden = true;
   $(`page-${section}`).hidden = false;
   setHaVisible(section === "ha-ui");
   for (const b of document.querySelectorAll(".nav-item")) {
-    b.classList.toggle("active", (b.dataset.module ? `module:${b.dataset.module}` : b.dataset.page) === currentPage);
+    const key = b.dataset.module ? `module:${b.dataset.module}` : b.dataset.page;
+    b.classList.toggle("active", key === currentPage);
   }
+  if (section === "plugin") renderPluginPage();
   if (moduleId && !modulePages[moduleId] && state) {
     const m = state.modules.find((x) => x.id === moduleId);
     $("module-title").textContent = m ? m.name : moduleId;
@@ -91,6 +93,164 @@ function renderNav() {
     b.dataset.module = m.id;
     b.addEventListener("click", () => showPage("module", m.id));
     list.appendChild(el("li", {}, [b]));
+  }
+  // Pages added by running plugins.
+  for (const p of state.plugins) {
+    for (const page of p.pages) {
+      const key = `plugin:${p.id}:${page.id}`;
+      const b = el("button", { class: "nav-item", text: page.title || p.name });
+      b.dataset.page = key;
+      b.addEventListener("click", () => showPage(key));
+      list.appendChild(el("li", {}, [b]));
+    }
+  }
+}
+
+// ---- plugin pages (declarative; drawn with the app's own components) ----
+
+function findPluginPage() {
+  if (!currentPage.startsWith("plugin:") || !state) return null;
+  const [, pid, pageId] = currentPage.split(":");
+  const p = state.plugins.find((x) => x.id === pid);
+  const page = p && p.pages.find((x) => x.id === pageId);
+  return page ? { p, page } : null;
+}
+
+function renderPluginPage() {
+  const root = $("plugin-page");
+  const found = findPluginPage();
+  root.replaceChildren();
+  if (!found) return;
+  const { p, page } = found;
+  const action = (widget, toggled) =>
+    send({ type: "plugin_ui_action", plugin: p.id, page: page.id, widget, toggled: toggled === undefined ? null : toggled });
+  root.appendChild(el("p", { class: "muted small", text: `From the plugin "${p.name}"` }));
+  for (const w of page.widgets) {
+    switch (w.type) {
+      case "heading":
+        root.appendChild(el("h1", { text: w.text }));
+        break;
+      case "text":
+        root.appendChild(el("p", { text: w.text }));
+        break;
+      case "note":
+        root.appendChild(el("p", { class: "muted", text: w.text }));
+        break;
+      case "value":
+        root.appendChild(el("div", { class: "kv" }, [el("span", { class: "k", text: w.label }), el("span", { class: "v", text: w.value })]));
+        break;
+      case "toggle": {
+        const input = el("input", { type: "checkbox", "aria-label": w.label });
+        input.checked = w.on;
+        input.disabled = !w.enabled;
+        input.addEventListener("change", () => action(w.id, input.checked));
+        root.appendChild(el("div", { class: "kv" }, [el("span", { class: "k", text: w.label }), el("label", { class: "switch" }, [input, el("span")])]));
+        break;
+      }
+      case "button": {
+        const b = el("button", { text: w.label });
+        b.disabled = !w.enabled;
+        b.addEventListener("click", () => action(w.id));
+        root.appendChild(el("div", { class: "row" }, [b]));
+        break;
+      }
+      case "list":
+        root.appendChild(el("ul", {}, w.items.map((i) => el("li", { text: i }))));
+        break;
+    }
+  }
+}
+
+// ---- plugin manager ----
+
+const statusWords = {
+  starting: "Starting…",
+  running: "Running",
+  disabled: "Off",
+  failed: "Failed",
+  needs_approval: "Needs your approval",
+};
+const drafts = {}; // plugin id -> { setting key -> typed value }
+
+function renderPlugins() {
+  const list = $("plugin-list");
+  // Don't rebuild while the user is typing in a settings field.
+  if (list.contains(document.activeElement) && document.activeElement.tagName === "INPUT") return;
+  list.replaceChildren();
+  if (!state.plugins.length) list.appendChild(el("li", { class: "muted", text: "No plugins installed." }));
+  const entityList = el("datalist", { id: "entity-ids" }, state.entity_ids.map((e) => el("option", { value: e })));
+  list.appendChild(entityList);
+  for (const p of state.plugins) {
+    const card = el("li", { class: "plugin" });
+    const enabled = p.status !== "disabled";
+    const sw = el("input", { type: "checkbox", "aria-label": `Enable ${p.name}` });
+    sw.checked = enabled;
+    sw.addEventListener("change", () => send({ type: "plugin_set_enabled", plugin: p.id, enabled: sw.checked }));
+    card.appendChild(
+      el("div", { class: "head" }, [
+        el("div", { class: "text" }, [
+          el("div", { class: "name", text: `${p.name} ${p.version}` }),
+          el("div", { class: `muted status-${p.status}`, text: statusWords[p.status] + (p.load_ms ? ` · started in ${Math.round(p.load_ms)} ms` : "") }),
+        ]),
+        el("label", { class: "switch" }, [sw, el("span")]),
+      ]),
+    );
+    if (p.description) card.appendChild(el("p", { class: "muted", text: p.description }));
+    if (p.source) card.appendChild(el("p", { class: "muted small", text: `From ${p.source}` }));
+    if (p.error) card.appendChild(el("div", { class: "status bad", text: `Stopped because of an error: ${p.error}` }));
+
+    card.appendChild(el("h2", { text: "Permissions" }));
+    const perms = el("ul", { class: "perms" });
+    for (const perm of p.permissions) {
+      const row = el("li", {}, [el("span", { class: perm.granted ? "" : "muted", text: (perm.granted ? "✓ " : "✗ ") + perm.text })]);
+      if (perm.granted) {
+        const b = el("button", { class: "small-btn", text: "Revoke" });
+        b.addEventListener("click", () => send({ type: "plugin_revoke", plugin: p.id, permission: perm.raw }));
+        row.appendChild(b);
+      }
+      perms.appendChild(row);
+    }
+    card.appendChild(perms);
+    if (p.status === "needs_approval") {
+      const b = el("button", { class: "primary", text: "Approve these permissions" });
+      b.addEventListener("click", () => send({ type: "plugin_approve", plugin: p.id }));
+      card.appendChild(el("div", { class: "row" }, [b]));
+    }
+
+    if (p.settings.length) {
+      card.appendChild(el("h2", { text: "Settings" }));
+      const d = (drafts[p.id] = drafts[p.id] || {});
+      for (const f of p.settings) {
+        const input = el("input", { type: "text" });
+        if (f.kind === "entity") {
+          input.setAttribute("list", "entity-ids");
+          input.placeholder = f.domains.length ? `${f.domains.join(", ")} entity` : "entity id";
+        }
+        input.value = d[f.key] !== undefined ? d[f.key] : f.value;
+        input.addEventListener("input", () => (d[f.key] = input.value));
+        card.appendChild(el("label", {}, [document.createTextNode(f.label), input]));
+      }
+      const save = el("button", { text: "Save settings" });
+      save.addEventListener("click", () => {
+        const values = {};
+        for (const f of p.settings) values[f.key] = d[f.key] !== undefined ? d[f.key] : f.value;
+        delete drafts[p.id];
+        send({ type: "plugin_save_settings", plugin: p.id, values });
+      });
+      card.appendChild(el("div", { class: "row" }, [save]));
+    }
+
+    const remove = el("button", { class: "danger-btn", text: "Remove plugin" });
+    remove.addEventListener("click", () => {
+      if (confirm(`Remove ${p.name}? Its settings and storage are deleted.`)) send({ type: "plugin_remove", plugin: p.id });
+    });
+    card.appendChild(el("div", { class: "row" }, [remove]));
+
+    if (p.log.length) {
+      const det = el("details", {}, [el("summary", { text: `Log (${p.log.length})` }), el("pre", { class: "log", text: p.log.join("\n") })]);
+      card.appendChild(det);
+    }
+    list.appendChild(card);
   }
 }
 
@@ -276,11 +436,14 @@ function render() {
   renderSettings();
   renderHa();
   renderNotifications();
+  renderPlugins();
   if (currentPage === "loading") {
     // Like HA itself: open on Home Assistant when the module is on and an address is set.
     const haOn = state.modules.some((m) => m.id === "ha-ui" && m.enabled) && state.settings.ha_url;
     if (haOn) showPage("module", "ha-ui");
     else showPage(state.ha.status === "connected" ? "modules" : "settings");
+  } else if (currentPage.startsWith("plugin:")) {
+    showPage(findPluginPage() ? currentPage : "plugins");
   } else if (currentPage.startsWith("module:")) {
     const id = currentPage.slice(7);
     if (state.modules.some((m) => m.id === id && m.enabled)) showPage("module", id);

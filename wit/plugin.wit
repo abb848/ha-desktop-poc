@@ -1,0 +1,157 @@
+/// HA Desktop plugin API, version 1 (POC).
+///
+/// The single source of truth for community plugins (Wasm components) and built-in modules
+/// (native Rust, using bindings generated from this file).
+///
+/// Plugins never see the HA token, the HA address, the file system or the network. Every HA
+/// access goes through `host`, and the engine checks each call against the permissions the user
+/// approved at install. Calls without permission return `error.permission-denied`.
+package ha-desktop:plugin@0.1.0;
+
+interface types {
+    /// An HA entity's state. `attributes-json` is a JSON object.
+    record entity-state {
+        entity-id: string,
+        state: string,
+        attributes-json: string,
+        last-changed: string,
+    }
+
+    /// Something that happened, delivered to `on-event`.
+    variant event {
+        /// An entity the plugin may read changed (needs `ha.events:state_changed`).
+        state-changed(entity-state),
+        /// HA went away or came back.
+        connection(bool),
+        /// A notification sent to this desktop. In the POC only the built-in notifications
+        /// module receives these.
+        notification(desktop-notification),
+    }
+
+    record desktop-notification {
+        id: string,
+        title: option<string>,
+        message: string,
+    }
+
+    /// Errors from host calls.
+    variant error {
+        /// The user did not approve this. The text says which permission is missing.
+        permission-denied(string),
+        not-found,
+        /// HA is not connected right now.
+        not-connected,
+        failed(string),
+    }
+
+    enum log-level { debug, info, warn, error }
+
+    // ---- declarative UI (plugins cannot supply HTML, CSS or JavaScript) ----
+
+    record toggle {
+        id: string,
+        label: string,
+        on: bool,
+        enabled: bool,
+    }
+
+    record button {
+        id: string,
+        label: string,
+        enabled: bool,
+    }
+
+    /// One element of a page. Text is always plain text.
+    variant widget {
+        heading(string),
+        text(string),
+        /// Secondary text.
+        note(string),
+        /// A label and a value side by side, for example "Office light" and "on".
+        value(tuple<string, string>),
+        toggle(toggle),
+        button(button),
+        /// A bulleted list of plain-text items.
+        %list(list<string>),
+    }
+
+    record page {
+        /// Stable id; a plugin can have several pages.
+        id: string,
+        title: string,
+        widgets: list<widget>,
+    }
+
+    variant ui-action {
+        /// (page id, widget id)
+        pressed(tuple<string, string>),
+        /// (page id, widget id, new value)
+        toggled(tuple<string, string, bool>),
+    }
+
+    // ---- settings (shown by the app in the plugin manager) ----
+
+    variant setting-kind {
+        text,
+        /// An HA entity id, optionally limited to some domains (for example ["light", "switch"]).
+        entity(list<string>),
+    }
+
+    record setting-field {
+        key: string,
+        label: string,
+        kind: setting-kind,
+        default-value: string,
+    }
+
+    record plugin-info {
+        settings: list<setting-field>,
+    }
+}
+
+/// What the engine provides to plugins.
+interface host {
+    use types.{entity-state, error, log-level, page};
+
+    /// Always allowed. Shown in the plugin manager.
+    log: func(level: log-level, message: string);
+
+    /// Needs `ha.read:<entity>`.
+    get-state: func(entity-id: string) -> result<entity-state, error>;
+
+    /// Needs `ha.call:<domain>.<service>` and, if `target` is given, that the target is allowed
+    /// for that service. `data-json` is a JSON object (use "{}" for none).
+    call-service: func(domain: string, service: string, target: option<string>, data-json: string) -> result<_, error>;
+
+    /// Needs `notify.show`. Goes through the notifications module (pause and style apply).
+    show-notification: func(title: string, message: string) -> result<_, error>;
+
+    /// Needs `ui.pages`. Adds or replaces the page with this id in the main window.
+    set-page: func(page: page) -> result<_, error>;
+
+    /// Always allowed. Isolated per plugin, small values only.
+    storage-get: func(key: string) -> option<string>;
+    storage-set: func(key: string, value: string);
+}
+
+/// What a plugin implements.
+interface guest {
+    use types.{event, plugin-info, ui-action};
+
+    /// Called once after loading, before `init`.
+    describe: func() -> plugin-info;
+
+    /// Start with the current settings (key, value). Called again after settings change.
+    init: func(settings: list<tuple<string, string>>) -> result<_, string>;
+
+    on-event: func(event: event);
+
+    on-ui-action: func(action: ui-action);
+
+    shutdown: func();
+}
+
+world plugin {
+    import host;
+    export guest;
+}

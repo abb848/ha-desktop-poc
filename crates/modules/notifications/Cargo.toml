@@ -7,6 +7,8 @@ license.workspace = true
 
 [dependencies]
 ipc.workspace = true
+plugin-host = { path = "../../plugin-host" }
+serde_json.workspace = true
 serde.workspace = true
 tracing.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }

@@ -41,6 +41,7 @@ Definitions:
 | ui process memory, hidden with "keep UI ready" | record | **87 MB** (140 MB private bytes) with the main window preloaded; **94 MB** (168 MB) with main window and popup preloaded (phase 2) | 0, 2 |
 | ui process memory, custom popup open | record | **94 MB** (152 MB private bytes), 7 processes | 2 |
 | Main window open with the HA UI page (click to HA frontend loaded) | 2 s upper limit | **941 ms** first open after engine start; **555 ms** reopen with the ui process closed; window itself usable at 815 / 436 ms | 3 |
+| Rust test plugin load time and memory | record | **54 to 68 ms** first start (compile), **2 to 3 ms** with the compiled-code cache; engine 2.3 MB to **9.1 MB** with the Wasm runtime and the plugin running (65 KB component) | 4 |
 | Demo plugin load time and memory | record | phase 5 | 5 |
 
 Phase 0 acceptance checks (all passed in the script run):
@@ -115,3 +116,20 @@ the HA view's page load finishing (`ha_ui_loaded`):
 
 "Loaded" is the webview's page-load event for HA's page; HA's frontend then fills in its dashboard over the open
 WebSocket, which was instant to the eye on the LAN.
+## Phase 4: plugin host
+
+[`scripts/live-phase4.py`](../scripts/live-phase4.py), separate profile, demo HA, release build. The Rust test plugin
+(`test-plugins/rust-test`, 65 KB component) passed all 15 checks: waits for approval, permissions in plain words, loads
+and shows a page, reads its allowed entity, is refused a disallowed one, toggles its entity in HA and the page
+follows the change, a disallowed action is refused, a crash and a hang (stopped after 10.1 s) each disable only the
+plugin while the engine stays connected and notifications keep working, and revoking a permission stops it until
+it is approved again.
+
+| Measure | Result |
+|---|---|
+| Plugin start, first time (compile with Cranelift) | 54 to 68 ms |
+| Plugin start with the compiled-code cache | 2 to 3 ms |
+| Engine private working set, no plugins | 2.3 MB |
+| Same, Wasm runtime loaded and one plugin running | 9.1 MB (14.7 MB private bytes) |
+
+The runtime is only loaded once a plugin is installed and enabled.

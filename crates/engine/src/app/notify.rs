@@ -1,4 +1,6 @@
-//! The notifications module's side of the engine: deciding, native toasts, the custom popup.
+//! The notifications module's side of the engine. The module itself (policy: de-duplication and
+//! pause) runs on the plugin interface (`module_notifications::plugin`); the engine provides the
+//! host service that shows what the module asks for: a native toast or the custom popup.
 
 use std::collections::{HashMap, VecDeque};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -6,7 +8,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use chrono::{Local, Utc};
 use ha_client::Notification;
 use ipc::{EngineToUi, NotificationStyle, NotificationsPatch, NotificationsView, PauseChoice, PopupItem, PopupView, RecentNotification};
-use module_notifications::{Decision, NotificationsModule, Pause, clean_text, native};
+use module_notifications::plugin::{NotificationsPlugin, SETTINGS_KEY};
+use module_notifications::{Pause, native};
+use plugin_host::native::{HostApi, NativePlugin};
+use plugin_host::{DesktopNotification, EntityState, HostError, LogLevel, Page, PluginEvent};
 use serde_json::json;
 use tracing::{info, warn};
 
@@ -16,12 +21,9 @@ use crate::metrics;
 const RECENT_MAX: usize = 20;
 /// The popup keeps at most this many notifications (oldest dropped).
 const POPUP_MAX: usize = 20;
-const TITLE_MAX: usize = 200;
-const MESSAGE_MAX: usize = 4000;
-const DEFAULT_TITLE: &str = "Home Assistant";
 
 pub struct NotifyState {
-    pub module: NotificationsModule,
+    pub module: NotificationsPlugin,
     pub recent: VecDeque<RecentNotification>,
     pub popup: Vec<PopupItem>,
     /// Popup items not yet reported visible: id -> (received, ui process had to start).
@@ -31,12 +33,46 @@ pub struct NotifyState {
 impl NotifyState {
     pub fn new() -> Self {
         Self {
-            module: NotificationsModule::new(),
+            module: NotificationsPlugin::default(),
             recent: VecDeque::new(),
             popup: Vec::new(),
             popup_pending: HashMap::new(),
         }
     }
+}
+
+/// The host side for the notifications module: records what it asks to show.
+#[derive(Default)]
+struct NotifyHost {
+    shown: Option<(String, String)>,
+    paused: bool,
+}
+
+impl HostApi for NotifyHost {
+    fn log(&mut self, _level: LogLevel, message: String) {
+        if message.starts_with("paused:") {
+            self.paused = true;
+        } else {
+            tracing::debug!("notifications module: {message}");
+        }
+    }
+    fn get_state(&mut self, _entity_id: String) -> Result<EntityState, HostError> {
+        Err(HostError::PermissionDenied("not needed by the notifications module".into()))
+    }
+    fn call_service(&mut self, _d: String, _s: String, _t: Option<String>, _j: String) -> Result<(), HostError> {
+        Err(HostError::PermissionDenied("not needed by the notifications module".into()))
+    }
+    fn show_notification(&mut self, title: String, message: String) -> Result<(), HostError> {
+        self.shown = Some((title, message));
+        Ok(())
+    }
+    fn set_page(&mut self, _page: Page) -> Result<(), HostError> {
+        Err(HostError::PermissionDenied("its page is built in".into()))
+    }
+    fn storage_get(&mut self, _key: String) -> Option<String> {
+        None
+    }
+    fn storage_set(&mut self, _key: String, _value: String) {}
 }
 
 fn ts_ms(t: SystemTime) -> u128 {
@@ -60,28 +96,47 @@ impl Engine {
         }
     }
 
-    /// A notification from HA (`from_ha`) or a local test.
-    pub(super) fn on_notification(&mut self, n: Notification, received_at: SystemTime, from_ha: bool) {
-        let mut settings = self.settings.current.notifications.clone();
-        let decision = self.notify.module.decide(&n.notification_id, &mut settings, Utc::now());
-        if settings != self.settings.current.notifications {
-            self.settings.current.notifications = settings;
-            self.save_settings();
+    /// (Re)initialises the notifications module with the current settings.
+    pub(super) fn init_notifications_module(&mut self) {
+        let json = serde_json::to_string(&self.settings.current.notifications).unwrap_or_default();
+        let mut host = NotifyHost::default();
+        if let Err(e) = self.notify.module.init(&mut host, vec![(SETTINGS_KEY.to_string(), json)]) {
+            warn!("notifications module init: {e}");
         }
-        let title = clean_text(n.title.as_deref().filter(|t| !t.trim().is_empty()).unwrap_or(DEFAULT_TITLE), TITLE_MAX);
-        let message = clean_text(&n.message, MESSAGE_MAX);
-        let outcome = match decision {
-            Decision::Duplicate => return,
-            Decision::Paused => "paused".to_string(),
-            Decision::Show(NotificationStyle::Native) => {
-                self.show_native(n.notification_id.clone(), title.clone(), message.clone(), received_at, from_ha);
-                "native".to_string()
+    }
+
+    /// A notification from HA (`from_ha`), a plugin or a local test: handed to the notifications
+    /// module as a plugin event; it decides, and asks the host (here) to show it.
+    pub(super) fn on_notification(&mut self, n: Notification, received_at: SystemTime, from_ha: bool) {
+        let mut host = NotifyHost::default();
+        let event = PluginEvent::Notification(DesktopNotification {
+            id: n.notification_id.clone(),
+            title: n.title.clone(),
+            message: n.message.clone(),
+        });
+        self.notify.module.on_event(&mut host, event);
+        let outcome = match (host.shown, host.paused) {
+            (Some((title, message)), _) => {
+                let style = self.settings.current.notifications.style;
+                match style {
+                    NotificationStyle::Native => {
+                        self.show_native(n.notification_id.clone(), title.clone(), message.clone(), received_at, from_ha)
+                    }
+                    NotificationStyle::Custom => {
+                        self.add_to_popup(n.notification_id.clone(), title.clone(), message.clone(), received_at)
+                    }
+                }
+                let word = if style == NotificationStyle::Native { "native" } else { "custom" };
+                (word.to_string(), title, message)
             }
-            Decision::Show(NotificationStyle::Custom) => {
-                self.add_to_popup(n.notification_id.clone(), title.clone(), message.clone(), received_at);
-                "custom".to_string()
+            (None, true) => {
+                let title = n.title.clone().unwrap_or_else(|| "Home Assistant".into());
+                ("paused".to_string(), title, n.message.chars().take(4000).collect())
             }
+            // Already seen: HA resent it before our ack arrived.
+            (None, false) => return,
         };
+        let (outcome, title, message) = outcome;
         info!(id = %n.notification_id, outcome, "notification");
         self.notify.recent.push_front(RecentNotification {
             id: n.notification_id,
@@ -258,6 +313,7 @@ impl Engine {
             s.popup_seconds = v.min(module_notifications::POPUP_SECONDS_MAX);
         }
         self.save_settings();
+        self.init_notifications_module();
         self.broadcast_state();
     }
 
@@ -275,6 +331,7 @@ impl Engine {
         info!(?pause, "notifications pause changed");
         self.settings.current.notifications.paused = pause;
         self.save_settings();
+        self.init_notifications_module();
         self.broadcast_state();
     }
 }

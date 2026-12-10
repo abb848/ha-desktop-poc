@@ -43,6 +43,14 @@ pub enum UiToEngine {
     /// The HA UI module's page finished loading the HA frontend, `ms` after the main window
     /// was asked to open (or after the page was first shown, if the window was already open).
     HaUiLoaded { ms: f64, window_cold: bool },
+    /// A button was pressed or a toggle changed on a plugin page.
+    PluginUiAction { plugin: String, page: String, widget: String, toggled: Option<bool> },
+    PluginSetEnabled { plugin: String, enabled: bool },
+    /// Approve all the permissions the plugin asks for.
+    PluginApprove { plugin: String },
+    PluginRevoke { plugin: String, permission: String },
+    PluginSaveSettings { plugin: String, values: BTreeMap<String, String> },
+    PluginRemove { plugin: String },
     DismissPopupItem { id: String },
     ClearPopup,
     /// Quit the whole app (engine and ui).
@@ -80,6 +88,9 @@ pub struct AppState {
     pub modules: Vec<ModuleInfo>,
     pub ha: HaView,
     pub notifications: NotificationsView,
+    pub plugins: Vec<PluginView>,
+    /// Entity ids known from HA (only while plugins are installed), for settings pickers.
+    pub entity_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -226,4 +237,77 @@ pub struct PopupItem {
     pub message: String,
     /// Local time, for display.
     pub received: String,
+}
+
+// ---- plugins ----
+
+/// A plugin (or its approval request) as the plugin manager shows it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginView {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    /// Where it was installed from (repo URL), if known.
+    pub source: Option<String>,
+    pub status: PluginStatus,
+    /// Why it failed, in plain text.
+    pub error: Option<String>,
+    pub permissions: Vec<PermissionView>,
+    pub settings: Vec<SettingView>,
+    pub pages: Vec<PluginPage>,
+    /// Most recent last.
+    pub log: Vec<String>,
+    /// Time from start to ready, last start.
+    pub load_ms: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginStatus {
+    Starting,
+    Running,
+    Disabled,
+    Failed,
+    /// A permission was revoked or not yet approved; the plugin stays off until approved.
+    NeedsApproval,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PermissionView {
+    pub raw: String,
+    /// Plain words.
+    pub text: String,
+    pub granted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettingView {
+    pub key: String,
+    pub label: String,
+    /// "text" or "entity".
+    pub kind: String,
+    /// For "entity": allowed domains (empty: any).
+    pub domains: Vec<String>,
+    pub value: String,
+}
+
+/// A page described by a plugin, drawn by the ui with its own components.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginPage {
+    pub id: String,
+    pub title: String,
+    pub widgets: Vec<PluginWidget>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum PluginWidget {
+    Heading { text: String },
+    Text { text: String },
+    Note { text: String },
+    Value { label: String, value: String },
+    Toggle { id: String, label: String, on: bool, enabled: bool },
+    Button { id: String, label: String, enabled: bool },
+    List { items: Vec<String> },
 }

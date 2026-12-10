@@ -1,0 +1,22 @@
+{
+  "manifest_version": 1,
+  "plugins": [
+    {
+      "id": "rust-test",
+      "name": "Rust test plugin",
+      "version": "0.1.0",
+      "description": "Proves the plugin host: allowed and refused reads and actions, a page, a crash and a hang.",
+      "api_version": 1,
+      "release_tag": "local",
+      "asset": "rust_test.wasm",
+      "sha256": "",
+      "permissions": [
+        "ha.read:$entity",
+        "ha.call:homeassistant.toggle@$entity",
+        "ha.events:state_changed",
+        "notify.show",
+        "ui.pages"
+      ]
+    }
+  ]
+}

@@ -410,6 +410,12 @@ fn engine_send(webview: tauri::Webview, msg: UiToEngine, shared: tauri::State<'_
                 | UiToEngine::PauseNotifications { .. }
                 | UiToEngine::ResumeNotifications
                 | UiToEngine::TestNotification
+                | UiToEngine::PluginUiAction { .. }
+                | UiToEngine::PluginSetEnabled { .. }
+                | UiToEngine::PluginApprove { .. }
+                | UiToEngine::PluginRevoke { .. }
+                | UiToEngine::PluginSaveSettings { .. }
+                | UiToEngine::PluginRemove { .. }
                 | UiToEngine::Quit
         ),
         POPUP => matches!(msg, UiToEngine::DismissPopupItem { .. } | UiToEngine::ClearPopup),
