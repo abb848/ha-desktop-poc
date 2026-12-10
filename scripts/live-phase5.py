@@ -76,7 +76,7 @@ def main():
 
         eng.send({"type": "plugin_fetch_repo", "url": NO_MANIFEST_REPO})
         s = eng.wait(lambda s: s["plugin_repo"] and not s["plugin_repo"]["busy"], 30, "repo lookup")
-        step("a repo without a manifest gives a clear error", s["plugin_repo"]["error"] and not s["plugins"], s["plugin_repo"]["error"])
+        step("a repo without a manifest gives a clear error", s["plugin_repo"]["error"] and not [p for p in s["plugins"] if not p["shipped"]], s["plugin_repo"]["error"])
 
         t0 = time.time()
         eng.send({"type": "plugin_fetch_repo", "url": REPO + ".git/"})
