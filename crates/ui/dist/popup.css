@@ -2,35 +2,35 @@
    popup.js sets data-theme on <html> before the first render. */
 :root {
   --bg: #ffffff;
-  --border: #c7ccd1;
-  --line: #eceff1;
+  --border: #c7c7c7;
+  --line: rgba(0, 0, 0, 0.12);
   --text: #212121;
-  --muted: #78909c;
-  --header: #455a64;
-  --link: #0277bd;
+  --muted: #727272;
+  --header: #212121;
+  --link: #0288d1;
   color-scheme: light;
   font-family: "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
   font-size: 14px;
 }
 :root[data-theme="dark"] {
-  --bg: #1b1f24;
-  --border: #3d444d;
-  --line: #2d333b;
-  --text: #e6edf3;
-  --muted: #9aa4af;
-  --header: #c9d1d9;
-  --link: #4fc3f7;
+  --bg: #1c1c1c;
+  --border: #474747;
+  --line: rgba(225, 225, 225, 0.12);
+  --text: #e1e1e1;
+  --muted: #9b9b9b;
+  --header: #e1e1e1;
+  --link: #03a9f4;
   color-scheme: dark;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg: #1b1f24;
-    --border: #3d444d;
-    --line: #2d333b;
-    --text: #e6edf3;
-    --muted: #9aa4af;
-    --header: #c9d1d9;
-    --link: #4fc3f7;
+    --bg: #1c1c1c;
+    --border: #474747;
+    --line: rgba(225, 225, 225, 0.12);
+    --text: #e1e1e1;
+    --muted: #9b9b9b;
+    --header: #e1e1e1;
+    --link: #03a9f4;
     color-scheme: dark;
   }
 }

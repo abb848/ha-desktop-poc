@@ -181,6 +181,8 @@ pub struct NotificationsView {
     pub style: NotificationStyle,
     pub popup_take_focus: bool,
     pub popup_always_on_top: bool,
+    /// Seconds each popup notification stays; 0 = until closed.
+    pub popup_seconds: u32,
     /// None: not paused. Otherwise a plain-text description ("until 17:45", "until resumed").
     pub paused: Option<String>,
     /// Most recent first, received while the engine runs.
@@ -192,6 +194,7 @@ pub struct NotificationsPatch {
     pub style: Option<NotificationStyle>,
     pub popup_take_focus: Option<bool>,
     pub popup_always_on_top: Option<bool>,
+    pub popup_seconds: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

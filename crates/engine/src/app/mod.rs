@@ -49,6 +49,8 @@ enum Event {
     /// Something time-based changed (for example a pause ended): resend the state.
     Refresh,
     Tray(crate::tray::TrayAction),
+    /// A popup notification's display time ran out.
+    PopupExpired(String),
 }
 
 struct Conn {
@@ -183,6 +185,7 @@ impl Engine {
                 self.on_native_shown(id, received_at, shown_at, result, from_ha)
             }
             Event::Refresh => self.broadcast_state(),
+            Event::PopupExpired(id) => self.dismiss_popup_item(&id),
             Event::Tray(action) => {
                 use crate::tray::TrayAction;
                 match action {

@@ -87,6 +87,9 @@
       <div id="popup-options" class="indent">
         <label class="row"><input id="popup_take_focus" type="checkbox"> Popup takes focus</label>
         <label class="row"><input id="popup_always_on_top" type="checkbox"> Popup always on top</label>
+        <label class="row">Close each notification after
+          <input id="popup_seconds" type="number" min="0" max="3600" step="1" class="num"> seconds</label>
+        <span class="hint">0 keeps it until you close it.</span>
       </div>
       <div class="row"><button id="test-notification" type="button">Show a test notification</button></div>
 

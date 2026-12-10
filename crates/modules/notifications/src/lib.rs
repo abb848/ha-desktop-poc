@@ -21,12 +21,23 @@ pub struct NotificationSettings {
     pub style: NotificationStyle,
     pub popup_take_focus: bool,
     pub popup_always_on_top: bool,
+    /// Seconds each popup notification stays before closing itself; 0 = until closed.
+    pub popup_seconds: u32,
     pub paused: Option<Pause>,
 }
 
+/// Upper limit for `popup_seconds` (one hour).
+pub const POPUP_SECONDS_MAX: u32 = 3600;
+
 impl Default for NotificationSettings {
     fn default() -> Self {
-        Self { style: NotificationStyle::Native, popup_take_focus: false, popup_always_on_top: false, paused: None }
+        Self {
+            style: NotificationStyle::Native,
+            popup_take_focus: false,
+            popup_always_on_top: false,
+            popup_seconds: 0,
+            paused: None,
+        }
     }
 }
 

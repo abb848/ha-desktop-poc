@@ -54,6 +54,7 @@ impl Engine {
             style: s.style,
             popup_take_focus: s.popup_take_focus,
             popup_always_on_top: s.popup_always_on_top,
+            popup_seconds: s.popup_seconds,
             paused: s.paused.as_ref().filter(|p| p.is_active(Utc::now())).map(Pause::describe),
             recent: self.notify.recent.iter().cloned().collect(),
         }
@@ -152,7 +153,15 @@ impl Engine {
             let removed = self.notify.popup.remove(0);
             self.notify.popup_pending.remove(&removed.id);
         }
-        self.notify.popup_pending.insert(id, (received_at, process_cold));
+        self.notify.popup_pending.insert(id.clone(), (received_at, process_cold));
+        let seconds = self.settings.current.notifications.popup_seconds;
+        if seconds > 0 {
+            let events = self.events.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(seconds.into())).await;
+                let _ = events.send(Event::PopupExpired(id));
+            });
+        }
         self.push_popup();
     }
 
@@ -199,6 +208,9 @@ impl Engine {
     }
 
     pub(super) fn dismiss_popup_item(&mut self, id: &str) {
+        if !self.notify.popup.iter().any(|p| p.id == id) {
+            return;
+        }
         self.notify.popup.retain(|p| p.id != id);
         self.notify.popup_pending.remove(id);
         self.push_popup();
@@ -220,6 +232,9 @@ impl Engine {
         }
         if let Some(v) = patch.popup_always_on_top {
             s.popup_always_on_top = v;
+        }
+        if let Some(v) = patch.popup_seconds {
+            s.popup_seconds = v.min(module_notifications::POPUP_SECONDS_MAX);
         }
         self.save_settings();
         self.broadcast_state();

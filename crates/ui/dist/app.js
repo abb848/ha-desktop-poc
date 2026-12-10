@@ -198,6 +198,7 @@ function renderNotifications() {
   for (const r of document.querySelectorAll("input[name=style]")) r.checked = r.value === n.style;
   $("popup_take_focus").checked = n.popup_take_focus;
   $("popup_always_on_top").checked = n.popup_always_on_top;
+  if (document.activeElement !== $("popup_seconds")) $("popup_seconds").value = n.popup_seconds;
   $("popup-options").hidden = n.style !== "custom";
   $("pause-status").textContent = n.paused ? `Paused ${n.paused}. Notifications are received but not shown.` : "Not paused.";
   $("resume").hidden = !n.paused;
@@ -222,6 +223,14 @@ for (const r of document.querySelectorAll("input[name=style]")) {
 for (const id of ["popup_take_focus", "popup_always_on_top"]) {
   $(id).addEventListener("change", () => send({ type: "update_notifications", patch: { [id]: $(id).checked } }));
 }
+$("popup_seconds").addEventListener("change", () => {
+  const v = Math.round(Number($("popup_seconds").value));
+  if (!Number.isFinite(v) || v < 0 || v > 3600) {
+    showError("Enter a number of seconds from 0 to 3600.");
+    return;
+  }
+  send({ type: "update_notifications", patch: { popup_seconds: v } });
+});
 for (const b of document.querySelectorAll("button.pause")) {
   b.addEventListener("click", () => send({ type: "pause_notifications", pause: b.dataset.pause }));
 }

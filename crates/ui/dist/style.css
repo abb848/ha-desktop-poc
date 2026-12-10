@@ -3,14 +3,14 @@
 :root {
   --bg: #fafafa;
   --panel: #ffffff;
-  --border: #e5e7eb;
-  --input-border: #c7ccd1;
-  --nav: #1c2532;
-  --nav-text: #e6edf3;
+  --border: rgba(0, 0, 0, 0.12);
+  --input-border: #c7c7c7;
+  --nav: #ffffff;
+  --nav-text: #212121;
   --accent: #03a9f4;
   --text: #212121;
-  --muted: #6b7280;
-  --danger: #d32f2f;
+  --muted: #727272;
+  --danger: #db4437;
   --status: #eef2f5;
   --status-ok: #e8f5e9;
   --status-warn: #fff8e1;
@@ -23,50 +23,50 @@
   color: var(--text);
 }
 :root[data-theme="dark"] {
-  --bg: #111418;
-  --panel: #1b1f24;
-  --border: #2d333b;
-  --input-border: #3d444d;
-  --nav: #0b0e11;
-  --nav-text: #e6edf3;
-  --text: #e6edf3;
-  --muted: #9aa4af;
-  --danger: #ff7b72;
-  --status: #1f252c;
-  --status-ok: #15291b;
-  --status-warn: #2e2612;
-  --status-bad: #331a1a;
+  --bg: #111111;
+  --panel: #1c1c1c;
+  --border: rgba(225, 225, 225, 0.12);
+  --input-border: #474747;
+  --nav: #1c1c1c;
+  --nav-text: #e1e1e1;
+  --text: #e1e1e1;
+  --muted: #9b9b9b;
+  --danger: #ef5350;
+  --status: #202020;
+  --status-ok: #16261a;
+  --status-warn: #2a2414;
+  --status-bad: #2c1716;
   --error-border: #5c2b29;
-  --switch-off: #3d444d;
+  --switch-off: #474747;
   color-scheme: dark;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg: #111418;
-    --panel: #1b1f24;
-    --border: #2d333b;
-    --input-border: #3d444d;
-    --nav: #0b0e11;
-    --nav-text: #e6edf3;
-    --text: #e6edf3;
-    --muted: #9aa4af;
-    --danger: #ff7b72;
-    --status: #1f252c;
-    --status-ok: #15291b;
-    --status-warn: #2e2612;
-    --status-bad: #331a1a;
+    --bg: #111111;
+    --panel: #1c1c1c;
+    --border: rgba(225, 225, 225, 0.12);
+    --input-border: #474747;
+    --nav: #1c1c1c;
+    --nav-text: #e1e1e1;
+    --text: #e1e1e1;
+    --muted: #9b9b9b;
+    --danger: #ef5350;
+    --status: #202020;
+    --status-ok: #16261a;
+    --status-warn: #2a2414;
+    --status-bad: #2c1716;
     --error-border: #5c2b29;
-    --switch-off: #3d444d;
+    --switch-off: #474747;
     color-scheme: dark;
   }
 }
 * { box-sizing: border-box; }
 body { margin: 0; display: flex; height: 100vh; background: var(--bg); color: var(--text); }
-nav { width: 220px; background: var(--nav); color: var(--nav-text); display: flex; flex-direction: column; padding: 16px 8px; }
+nav { border-right: 1px solid var(--border); width: 220px; background: var(--nav); color: var(--nav-text); display: flex; flex-direction: column; padding: 16px 8px; }
 nav .brand { font-weight: 600; font-size: 16px; padding: 0 8px 16px; }
 nav ul { list-style: none; margin: 0 0 12px; padding: 0; }
 nav .nav-item { width: 100%; text-align: left; background: none; border: 0; color: inherit; padding: 8px; border-radius: 6px; cursor: pointer; font: inherit; }
-nav .nav-item:hover { background: rgba(255, 255, 255, 0.08); }
+nav .nav-item:hover { background: rgba(127, 127, 127, 0.12); }
 nav .nav-item.active { background: rgba(3, 169, 244, 0.25); }
 nav .spacer { flex: 1; }
 main { flex: 1; overflow: auto; padding: 24px 32px; }
@@ -78,14 +78,14 @@ h2 { font-size: 15px; font-weight: 600; margin: 24px 0 8px; }
 button { font: inherit; padding: 6px 14px; border-radius: 6px; border: 1px solid var(--input-border); background: var(--panel); color: var(--text); cursor: pointer; }
 button[type=submit], button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 button:disabled { opacity: 0.6; cursor: default; }
-button.danger { background: none; border-color: rgba(255, 255, 255, 0.3); color: #ffb4b4; }
+button.danger { background: none; border-color: var(--border); color: var(--danger); }
 .cards { list-style: none; padding: 0; display: grid; gap: 12px; max-width: 640px; }
 .cards li { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 12px 16px; display: flex; align-items: center; gap: 16px; }
 .cards li .text { flex: 1; }
 .cards li .name { font-weight: 600; }
 form { max-width: 520px; }
 label { display: block; margin: 12px 0 0; font-weight: 500; }
-input[type=text], input[type=password], select { padding: 6px 8px; border: 1px solid var(--input-border); border-radius: 6px; font: inherit; background: var(--panel); color: var(--text); }
+input[type=text], input[type=password], input[type=number], select { padding: 6px 8px; border: 1px solid var(--input-border); border-radius: 6px; font: inherit; background: var(--panel); color: var(--text); }
 label input[type=text], label select { display: block; width: 100%; margin-top: 4px; }
 label.row, div.row { display: flex; align-items: center; gap: 8px; font-weight: 400; }
 div.row { margin-top: 16px; }
@@ -114,3 +114,4 @@ details input[type=password] { flex: 1; }
 .recent .head .t { font-weight: 600; flex: 1; overflow-wrap: anywhere; }
 .recent .msg { white-space: pre-wrap; overflow-wrap: anywhere; }
 .recent .tag { font-size: 12px; color: var(--muted); }
+input.num { width: 90px; }
