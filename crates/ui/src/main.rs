@@ -416,6 +416,8 @@ fn engine_send(webview: tauri::Webview, msg: UiToEngine, shared: tauri::State<'_
                 | UiToEngine::PluginRevoke { .. }
                 | UiToEngine::PluginSaveSettings { .. }
                 | UiToEngine::PluginRemove { .. }
+                | UiToEngine::PluginFetchRepo { .. }
+                | UiToEngine::PluginInstall { .. }
                 | UiToEngine::Quit
         ),
         POPUP => matches!(msg, UiToEngine::DismissPopupItem { .. } | UiToEngine::ClearPopup),

@@ -128,10 +128,11 @@ impl Guest for Component {
     fn on_event(event: Event) {
         STATE.with(|s| {
             let s = s.borrow();
-            if let Event::StateChanged(st) = &event
-                && st.entity_id == s.entity
-            {
-                s.render();
+            match &event {
+                // Entity states are only available once HA is connected.
+                Event::Connection(true) => s.render(),
+                Event::StateChanged(st) if st.entity_id == s.entity => s.render(),
+                _ => {}
             }
         });
     }

@@ -163,6 +163,67 @@ function renderPluginPage() {
 
 // ---- plugin manager ----
 
+$("repo-form").addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  const url = $("repo-url").value.trim();
+  if (url) send({ type: "plugin_fetch_repo", url });
+});
+
+function mb(n) {
+  return `${(n / 1e6).toFixed(1)} MB`;
+}
+
+function renderRepo() {
+  const root = $("repo-result");
+  root.replaceChildren();
+  const r = state.plugin_repo;
+  $("repo-fetch").disabled = !!(r && r.busy);
+  if (!r) return;
+  if (r.busy) return root.appendChild(el("p", { class: "muted", text: `Looking up ${r.url}…` }));
+  if (r.error) return root.appendChild(el("div", { class: "status bad", text: r.error }));
+  const installing = state.plugin_install && ["downloading", "verifying", "installing"].includes(state.plugin_install.phase);
+  for (const p of r.plugins) {
+    const card = el("div", { class: "plugin offer" });
+    card.appendChild(el("div", { class: "name", text: `${p.name} ${p.version}` }));
+    if (p.description) card.appendChild(el("p", { class: "muted", text: p.description }));
+    card.appendChild(el("p", { class: "muted small", text: `From ${r.url}` }));
+    if (p.problem) {
+      card.appendChild(el("div", { class: "status bad", text: `Can't be installed: ${p.problem}` }));
+    } else {
+      card.appendChild(el("p", { text: "If you install it, this plugin will be able to:" }));
+      card.appendChild(el("ul", { class: "perms" }, p.permissions.map((x) => el("li", {}, [el("span", { text: `• ${x.text}` })]))));
+      card.appendChild(el("p", { class: "muted small", text: "It can't see your Home Assistant token or address, your files, or the network." }));
+      const label = p.installed_version ? (p.installed_version === p.version ? "Approve and reinstall" : `Approve and update from ${p.installed_version}`) : "Approve and install";
+      const b = el("button", { class: "primary", text: label });
+      b.disabled = installing;
+      b.addEventListener("click", () => send({ type: "plugin_install", plugin: p.id }));
+      card.appendChild(el("div", { class: "row" }, [b]));
+    }
+    root.appendChild(card);
+  }
+}
+
+function renderInstall() {
+  const root = $("install-progress");
+  root.replaceChildren();
+  const i = state.plugin_install;
+  if (!i) return;
+  const words = {
+    downloading: i.total ? `Downloading ${i.name}: ${mb(i.received)} of ${mb(i.total)}` : `Downloading ${i.name}: ${mb(i.received)}`,
+    verifying: `Checking ${i.name} against the manifest…`,
+    installing: `Installing ${i.name}…`,
+    done: `${i.name} is installed. Set it up below.`,
+    failed: `Installing ${i.name} failed: ${i.error}`,
+  };
+  const cls = i.phase === "failed" ? "status bad" : i.phase === "done" ? "status ok" : "status";
+  const box = el("div", { class: cls, text: words[i.phase] });
+  root.appendChild(box);
+  if (i.phase === "downloading" && i.total) {
+    const bar = el("progress", { max: String(i.total), value: String(i.received) });
+    root.appendChild(bar);
+  }
+}
+
 const statusWords = {
   starting: "Starting…",
   running: "Running",
@@ -437,6 +498,8 @@ function render() {
   renderHa();
   renderNotifications();
   renderPlugins();
+  renderRepo();
+  renderInstall();
   if (currentPage === "loading") {
     // Like HA itself: open on Home Assistant when the module is on and an address is set.
     const haOn = state.modules.some((m) => m.id === "ha-ui" && m.enabled) && state.settings.ha_url;

@@ -1,6 +1,7 @@
 //! Engine event loop: IPC connections, settings, module states and the ui process.
 
 mod ha;
+mod install;
 mod notify;
 mod plugins;
 
@@ -58,6 +59,7 @@ enum Event {
     /// The OS reported a network change (debounced).
     NetworkChanged,
     Plugin(plugin_host::PluginMsg),
+    Install(install::InstallEvent),
 }
 
 struct Conn {
@@ -103,6 +105,7 @@ struct Engine {
     plugins: plugins::PluginsState,
     /// The running HA connection follows entity states (for plugins).
     ha_states_subscribed: bool,
+    install: install::InstallState,
 }
 
 pub async fn run(mut listener: Listener, paths: Paths, args: Args) -> Result<()> {
@@ -152,6 +155,7 @@ pub async fn run(mut listener: Listener, paths: Paths, args: Args) -> Result<()>
         last_open_request: None,
         plugins: plugins::PluginsState::new(&paths_data_dir),
         ha_states_subscribed: false,
+        install: Default::default(),
     };
     let popup_events = engine.events.clone();
     match module_notifications::popup::start(std::sync::Arc::new(move |a| drop(popup_events.send(Event::NativePopupAction(a))))) {
@@ -225,6 +229,7 @@ impl Engine {
             Event::Refresh => self.broadcast_state(),
             Event::PopupExpired(id) => self.dismiss_popup_item(&id),
             Event::Plugin(msg) => self.on_plugin_msg(msg),
+            Event::Install(ev) => self.on_install_event(ev),
             Event::NetworkChanged => {
                 if let Some((_, h)) = &self.ha.handle {
                     info!("network changed, checking the Home Assistant connection");
@@ -451,6 +456,8 @@ impl Engine {
             UiToEngine::PluginRevoke { plugin, permission } => self.plugin_revoke(&plugin, &permission),
             UiToEngine::PluginSaveSettings { plugin, values } => self.plugin_save_settings(&plugin, values),
             UiToEngine::PluginRemove { plugin } => self.plugin_remove(&plugin),
+            UiToEngine::PluginFetchRepo { url } => self.repo_fetch(url),
+            UiToEngine::PluginInstall { plugin } => self.plugin_install(plugin),
             UiToEngine::HaUiLoaded { ms, window_cold } if role == Some(Role::Ui) => {
                 // Measure from the open request (the click), like main_window_open. Only right after
                 // an open: a view recreated later (module switched back on) is not an open time.
@@ -573,6 +580,8 @@ impl Engine {
             notifications: self.notifications_view(),
             plugins: self.plugin_views(),
             entity_ids: if self.plugins.entries.is_empty() { Vec::new() } else { self.entity_ids() },
+            plugin_repo: self.install.repo.clone(),
+            plugin_install: self.install.current.clone(),
         }
     }
 

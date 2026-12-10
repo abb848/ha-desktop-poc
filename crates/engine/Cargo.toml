@@ -16,10 +16,13 @@ module-notifications = { path = "../modules/notifications" }
 plugin-host = { path = "../plugin-host" }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 open = "5"
+# HTTPS for plugin downloads from GitHub (HA itself stays plain HTTP in the POC).
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "http2"] }
+sha2 = "0.11"
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["fs"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true

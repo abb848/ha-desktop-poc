@@ -137,3 +137,8 @@ pre.log { white-space: pre-wrap; font-size: 12px; max-height: 240px; overflow: a
 .kv { display: flex; align-items: center; gap: 16px; max-width: 520px; padding: 6px 0; border-bottom: 1px solid var(--border); }
 .kv .k { flex: 1; }
 .kv .v { font-weight: 600; }
+input.grow { flex: 1; }
+.plugin.offer { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 12px 16px; margin: 12px 0; max-width: 720px; }
+progress { width: 100%; max-width: 520px; height: 8px; margin-top: 6px; accent-color: var(--accent); }
+#install-progress .status { margin-top: 12px; }
+

@@ -114,6 +114,14 @@
     <section id="page-plugins" class="page" hidden>
       <h1>Plugins</h1>
       <p class="muted">Plugins run in a sandbox and can only do what you approve here.</p>
+      <h2>Add plugins from a GitHub repository</h2>
+      <form id="repo-form" class="row">
+        <input id="repo-url" type="text" placeholder="https://github.com/owner/repo" autocomplete="off" class="grow">
+        <button type="submit" id="repo-fetch">Look up</button>
+      </form>
+      <div id="repo-result"></div>
+      <div id="install-progress"></div>
+      <h2>Installed</h2>
       <ul id="plugin-list" class="plugin-list"></ul>
     </section>
 

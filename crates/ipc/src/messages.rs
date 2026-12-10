@@ -51,6 +51,10 @@ pub enum UiToEngine {
     PluginRevoke { plugin: String, permission: String },
     PluginSaveSettings { plugin: String, values: BTreeMap<String, String> },
     PluginRemove { plugin: String },
+    /// Fetch the plugin manifest of a GitHub repo.
+    PluginFetchRepo { url: String },
+    /// Install a plugin from the fetched repo. Sent after the user approved its permissions.
+    PluginInstall { plugin: String },
     DismissPopupItem { id: String },
     ClearPopup,
     /// Quit the whole app (engine and ui).
@@ -91,6 +95,8 @@ pub struct AppState {
     pub plugins: Vec<PluginView>,
     /// Entity ids known from HA (only while plugins are installed), for settings pickers.
     pub entity_ids: Vec<String>,
+    pub plugin_repo: Option<RepoView>,
+    pub plugin_install: Option<InstallView>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -310,4 +316,47 @@ pub enum PluginWidget {
     Toggle { id: String, label: String, on: bool, enabled: bool },
     Button { id: String, label: String, enabled: bool },
     List { items: Vec<String> },
+}
+
+/// A GitHub repo fetched in the plugin manager, with the plugins its manifest lists.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RepoView {
+    pub url: String,
+    /// Fetching the manifest.
+    pub busy: bool,
+    pub error: Option<String>,
+    pub plugins: Vec<RepoPluginView>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RepoPluginView {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub permissions: Vec<PermissionView>,
+    /// Version already installed, if any.
+    pub installed_version: Option<String>,
+    /// Why it can't be installed (invalid manifest entry), if so.
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallPhase {
+    Downloading,
+    Verifying,
+    Installing,
+    Done,
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstallView {
+    pub id: String,
+    pub name: String,
+    pub phase: InstallPhase,
+    pub received: u64,
+    pub total: Option<u64>,
+    pub error: Option<String>,
 }
