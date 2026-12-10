@@ -37,7 +37,7 @@ function showError(message) {
 $("error-close").addEventListener("click", () => ($("error").hidden = true));
 
 // Module pages built into the main window. Others get a placeholder.
-const modulePages = { notifications: "notifications", "ha-ui": "ha-ui" };
+const modulePages = { "ha-ui": "ha-ui" };
 
 // The HA UI page: a separate webview (in the ui process) is placed over #ha-frame.
 let haVisible = false;
@@ -118,12 +118,21 @@ function findPluginPage() {
 
 function renderPluginPage() {
   const root = $("plugin-page");
+  // Don't rebuild while the user is typing a number.
+  if (root.contains(document.activeElement) && document.activeElement.tagName === "INPUT" && document.activeElement.type === "number") return;
   const found = findPluginPage();
   root.replaceChildren();
   if (!found) return;
   const { p, page } = found;
-  const action = (widget, toggled) =>
-    send({ type: "plugin_ui_action", plugin: p.id, page: page.id, widget, toggled: toggled === undefined ? null : toggled });
+  const action = (widget, toggled, value) =>
+    send({
+      type: "plugin_ui_action",
+      plugin: p.id,
+      page: page.id,
+      widget,
+      toggled: toggled === undefined ? null : toggled,
+      value: value === undefined ? null : value,
+    });
   root.appendChild(el("p", { class: "muted small", text: `From the plugin "${p.name}"` }));
   for (const w of page.widgets) {
     switch (w.type) {
@@ -152,6 +161,29 @@ function renderPluginPage() {
         b.disabled = !w.enabled;
         b.addEventListener("click", () => action(w.id));
         root.appendChild(el("div", { class: "row" }, [b]));
+        break;
+      }
+      case "number": {
+        const input = el("input", { type: "number", class: "num", min: String(w.min), max: String(w.max), step: "1", "aria-label": w.label });
+        input.value = w.value;
+        input.addEventListener("change", () => {
+          const v = Math.round(Number(input.value));
+          if (input.value === "" || !Number.isFinite(v) || v < w.min || v > w.max) {
+            showError(`Enter a number from ${w.min} to ${w.max}.`);
+            input.value = w.value;
+            return;
+          }
+          action(w.id, undefined, String(v));
+        });
+        const field = el("span", {}, [input, document.createTextNode(w.unit ? ` ${w.unit}` : "")]);
+        root.appendChild(el("div", { class: "kv" }, [el("span", { class: "k", text: w.label }), field]));
+        break;
+      }
+      case "choice": {
+        const select = el("select", { "aria-label": w.label }, w.options.map(([value, label]) => el("option", { value, text: label })));
+        select.value = w.selected;
+        select.addEventListener("change", () => action(w.id, undefined, select.value));
+        root.appendChild(el("div", { class: "kv" }, [el("span", { class: "k", text: w.label }), select]));
         break;
       }
       case "list":
@@ -301,11 +333,13 @@ function renderPlugins() {
       card.appendChild(el("div", { class: "row" }, [save]));
     }
 
-    const remove = el("button", { class: "danger-btn", text: "Remove plugin" });
-    remove.addEventListener("click", () => {
-      if (confirm(`Remove ${p.name}? Its settings and storage are deleted.`)) send({ type: "plugin_remove", plugin: p.id });
-    });
-    card.appendChild(el("div", { class: "row" }, [remove]));
+    if (!p.shipped) {
+      const remove = el("button", { class: "danger-btn", text: "Remove plugin" });
+      remove.addEventListener("click", () => {
+        if (confirm(`Remove ${p.name}? Its settings and storage are deleted.`)) send({ type: "plugin_remove", plugin: p.id });
+      });
+      card.appendChild(el("div", { class: "row" }, [remove]));
+    }
 
     if (p.log.length) {
       const det = el("details", {}, [el("summary", { text: `Log (${p.log.length})` }), el("pre", { class: "log", text: p.log.join("\n") })]);
@@ -433,56 +467,6 @@ $("signin-token").addEventListener("click", async () => {
   }
 });
 
-// ---- notifications page ----
-
-function renderNotifications() {
-  const n = state.notifications;
-  const entity = state.ha.notify_entity;
-  $("notify-target").textContent = entity
-    ? `Send notifications to this desktop with the notify.send_message action on ${entity}.`
-    : "Connect to Home Assistant to receive notifications.";
-  for (const r of document.querySelectorAll("input[name=style]")) r.checked = r.value === n.style;
-  $("popup_take_focus").checked = n.popup_take_focus;
-  $("popup_always_on_top").checked = n.popup_always_on_top;
-  if (document.activeElement !== $("popup_seconds")) $("popup_seconds").value = n.popup_seconds;
-  $("popup-options").hidden = n.style !== "custom";
-  $("pause-status").textContent = n.paused ? `Paused ${n.paused}. Notifications are received but not shown.` : "Not paused.";
-  $("resume").hidden = !n.paused;
-  for (const b of document.querySelectorAll("button.pause")) b.hidden = !!n.paused;
-
-  const list = $("recent");
-  list.replaceChildren();
-  if (!n.recent.length) list.appendChild(el("li", { class: "muted", text: "Nothing received yet." }));
-  for (const r of n.recent) {
-    list.appendChild(
-      el("li", {}, [
-        el("div", { class: "head" }, [el("span", { class: "t", text: r.title || "" }), el("span", { class: "tag", text: `${r.received} · ${r.outcome}` })]),
-        el("div", { class: "msg", text: r.message }),
-      ]),
-    );
-  }
-}
-
-for (const r of document.querySelectorAll("input[name=style]")) {
-  r.addEventListener("change", () => send({ type: "update_notifications", patch: { style: r.value } }));
-}
-for (const id of ["popup_take_focus", "popup_always_on_top"]) {
-  $(id).addEventListener("change", () => send({ type: "update_notifications", patch: { [id]: $(id).checked } }));
-}
-$("popup_seconds").addEventListener("change", () => {
-  const v = Math.round(Number($("popup_seconds").value));
-  if (!Number.isFinite(v) || v < 0 || v > 3600) {
-    showError("Enter a number of seconds from 0 to 3600.");
-    return;
-  }
-  send({ type: "update_notifications", patch: { popup_seconds: v } });
-});
-for (const b of document.querySelectorAll("button.pause")) {
-  b.addEventListener("click", () => send({ type: "pause_notifications", pause: b.dataset.pause }));
-}
-$("resume").addEventListener("click", () => send({ type: "resume_notifications" }));
-$("test-notification").addEventListener("click", () => send({ type: "test_notification" }));
-
 // ---- quit and rendering ----
 
 $("quit").addEventListener("click", async () => {
@@ -496,7 +480,6 @@ function render() {
   renderModules();
   renderSettings();
   renderHa();
-  renderNotifications();
   renderPlugins();
   renderRepo();
   renderInstall();
@@ -504,13 +487,13 @@ function render() {
     // Like HA itself: open on Home Assistant when the module is on and an address is set.
     const haOn = state.modules.some((m) => m.id === "ha-ui" && m.enabled) && state.settings.ha_url;
     if (haOn) showPage("module", "ha-ui");
-    else showPage(state.ha.status === "connected" ? "modules" : "settings");
+    else showPage(state.ha.status === "connected" ? "plugins" : "settings");
   } else if (currentPage.startsWith("plugin:")) {
     showPage(findPluginPage() ? currentPage : "plugins");
   } else if (currentPage.startsWith("module:")) {
     const id = currentPage.slice(7);
     if (state.modules.some((m) => m.id === id && m.enabled)) showPage("module", id);
-    else showPage("modules");
+    else showPage("plugins");
   } else showPage(currentPage);
 }
 

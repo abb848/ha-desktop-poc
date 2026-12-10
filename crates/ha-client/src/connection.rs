@@ -235,7 +235,11 @@ fn classify(code: &str, message: &str, was_up: bool) -> Outcome {
     } else if code == "unsupported_protocol" {
         Outcome::Fatal(format!("The HA Desktop POC integration in Home Assistant doesn't support this app version: {message}"))
     } else if code == "unknown_command" {
-        Outcome::Fatal("The HA Desktop POC integration is not installed or not set up in Home Assistant.".into())
+        // Also seen while HA is starting, before custom integrations have loaded: keep trying.
+        Outcome::Retry {
+            error: "The HA Desktop POC integration is not installed or not set up in Home Assistant (yet)".into(),
+            was_up,
+        }
     } else {
         Outcome::Retry { error: format!("{code}: {message}"), was_up }
     }

@@ -1,7 +1,7 @@
 """Phase 2 live test and measurements against a real Home Assistant (Windows).
 
 Runs the release engine in a separate profile, signs in through the browser sign-in flow
-(the script plays the browser), then measures notification latency for native and custom
+(the script plays the browser), then measures notification latency (through the notifications plugin) for native and popup
 styles, checks reconnect after an HA restart, credential storage, and revoke.
 
 Needs the integration installed and set up in HA, and an admin account for the script's
@@ -63,7 +63,12 @@ class HA:
         req = urllib.request.Request(self.base + path, body, headers, method="POST")
         with urllib.request.urlopen(req, timeout=timeout) as r:
             raw = r.read()
-            return json.loads(raw) if raw else None
+            if not raw:
+                return None
+            try:
+                return json.loads(raw)
+            except ValueError:
+                return raw.decode()  # /api/template answers with plain text
 
     def get(self, path):
         req = urllib.request.Request(self.base + path, headers={"Authorization": f"Bearer {self.token}"})
@@ -255,6 +260,37 @@ def ensure_doorbell(ha: HA, entity):
     ha.post("/api/config/automation/config/ha_desktop_poc_test_doorbell", automation, token=ha.token)
 
 
+# ---- the notifications plugin (built from ../ha-desktop-poc-notifications) ----
+
+NOTIFY_ID = "notifications"
+NOTIFY_REPO = ROOT.parent / "ha-desktop-poc-notifications"
+NOTIFY_WASM = NOTIFY_REPO / "target" / "wasm32-wasip2" / "release" / "notifications.wasm"
+
+
+def sideload_notifications(data_dir: Path, storage: dict | None = None) -> None:
+    """Installs the locally built notifications plugin, approved and on."""
+    entry = json.loads((NOTIFY_REPO / "ha-desktop-plugins.json").read_text(encoding="utf-8"))["plugins"][0]
+    pdir = data_dir / "plugins" / NOTIFY_ID
+    pdir.mkdir(parents=True, exist_ok=True)
+    (pdir / "plugin.wasm").write_bytes(NOTIFY_WASM.read_bytes())
+    (pdir / "plugin.json").write_text(json.dumps({
+        "id": NOTIFY_ID, "name": entry["name"], "version": entry["version"], "description": entry["description"],
+        "source": "local build", "requested": entry["permissions"], "granted": entry["permissions"], "enabled": True,
+    }))
+    if storage is not None:
+        (pdir / "storage.json").write_text(json.dumps(storage))
+
+
+def notify_recent(state) -> list[str]:
+    """The notifications plugin's "Recent" list, newest first."""
+    p = next((p for p in state["plugins"] if p["id"] == NOTIFY_ID), None)
+    for page in (p or {}).get("pages", []):
+        for w in page["widgets"]:
+            if w["type"] == "list":
+                return w["items"]
+    return []
+
+
 # ---- the run ----
 
 def main():
@@ -270,12 +306,13 @@ def main():
     ha.admin_login()
     eng = Engine()
 
-    # Fresh profile: settings with the HA address, HA UI module off (notifications only).
+    # Fresh profile: settings with the HA address, HA UI module off, the notifications plugin sideloaded.
     subprocess.run([str(ENGINE), "--quit"], env=dict(os.environ, HA_DESKTOP_POC_PROFILE=PROFILE), stderr=subprocess.DEVNULL)
     for d in (CONFIG.parent, DATA.parent):
         subprocess.run(["powershell", "-NoProfile", "-Command", f"Remove-Item -Recurse -Force '{d}' -ErrorAction SilentlyContinue"])
     CONFIG.mkdir(parents=True, exist_ok=True)
     (CONFIG / "settings.json").write_text(json.dumps({"ha_url": args.url, "desktop_name": DESKTOP_NAME, "modules": {"ha-ui": False}}))
+    sideload_notifications(DATA)
 
     try:
         eng.start()
@@ -294,14 +331,18 @@ def main():
         entity = s["ha"]["notify_entity"]
         step("connected and registered", bool(entity), f"{s['ha']['device_name']}, {entity}, method={s['ha']['method']}")
 
-        # Engine memory, notifications only, connected and idle.
+        # Engine memory with the notifications plugin, connected and idle.
         time.sleep(10)
         results["engine_idle_connected"] = tree_memory(eng.proc.pid, self_only=True)
         wv = engine_has_webview(eng.proc.pid)
         step("engine has no browser engine", not wv and ui_pid() is None, json.dumps(results["engine_idle_connected"]))
 
+        def plugin(widget, value=None):
+            eng.send({"type": "plugin_ui_action", "plugin": NOTIFY_ID, "page": "main", "widget": widget, "toggled": None, "value": value})
+            time.sleep(0.3)
+
         # Native.
-        eng.send({"type": "update_notifications", "patch": {"style": "native"}})
+        plugin("style", "native")
         native = []
         for i in range(args.runs):
             native.append(send_and_measure(ha, entity, "notification_native", f"Latency test native {i + 1}"))
@@ -309,62 +350,39 @@ def main():
         results["native"] = native
         step("native notifications shown", all(native), json.dumps(summary(native)))
 
-        # Custom, ui process cold.
-        eng.send({"type": "update_notifications", "patch": {"style": "custom"}})
-        cold = []
+        # Popup (drawn natively by the engine).
+        plugin("style", "popup")
+        plugin("close_after", "0")
+        popup = []
         for i in range(args.runs):
-            wait_ui(False)
-            cold.append(send_and_measure(ha, entity, "notification_custom", f"Latency test custom cold {i + 1}"))
-            if i == 0:
-                time.sleep(2)
-                pid = ui_pid()
-                results["ui_popup_open"] = tree_memory(pid) if pid else None
+            popup.append(send_and_measure(ha, entity, "notification_custom", f"Latency test popup {i + 1}"))
             time.sleep(1)
             eng.send({"type": "clear_popup"})
-            exited = wait_ui(False)
-            if i == 0:
-                step("clearing the popup ends the ui process", exited)
-        results["custom_cold"] = cold
-        step("custom popup shown (ui cold)", all(cold) and all(c.get("ui_process_cold") for c in cold), json.dumps(summary(cold)))
-
-        # Custom, keep UI ready.
-        eng.send({"type": "update_settings", "patch": {"keep_ui_ready": True}})
-        wait_ui(True)
-        time.sleep(8)
-        results["ui_hidden_ready"] = tree_memory(ui_pid())
-        warm = []
-        for i in range(args.runs):
-            warm.append(send_and_measure(ha, entity, "notification_custom", f"Latency test custom ready {i + 1}"))
-            time.sleep(1)
-            eng.send({"type": "clear_popup"})
-            time.sleep(1)
-        results["custom_keep_ready"] = warm
-        step("custom popup shown (keep UI ready)", all(warm) and ui_pid() is not None, json.dumps(summary(warm)))
-        eng.send({"type": "update_settings", "patch": {"keep_ui_ready": False}})
-        step("turning keep UI ready off ends the hidden ui", wait_ui(False))
+            time.sleep(0.5)
+        results["popup"] = popup
+        step("popup notifications shown", all(popup) and ui_pid() is None, json.dumps(summary(popup)))
 
         # Test doorbell automation, both styles.
         ensure_doorbell(ha, entity)
-        for style in ("native", "custom"):
-            eng.send({"type": "update_notifications", "patch": {"style": style}})
-            time.sleep(0.5)
+        for style, metric in (("native", "notification_native"), ("popup", "notification_custom")):
+            plugin("style", style)
             before = len(metric_lines())
             ha.call("input_boolean", "turn_on", {"entity_id": "input_boolean.test_doorbell"})
-            m = wait_metric(f"notification_{style}", before)
+            m = wait_metric(metric, before)
             step(f"test doorbell automation shows a {style} notification", m is not None)
             time.sleep(3)
             eng.send({"type": "clear_popup"})
-        eng.send({"type": "update_notifications", "patch": {"style": "native"}})
+        plugin("style", "native")
 
         # Pause: received and acked, not shown.
-        eng.send({"type": "pause_notifications", "pause": "one_hour"})
+        plugin("pause-hour")
         before = len(metric_lines())
         ha.call("notify", "send_message", {"entity_id": entity, "title": "Paused", "message": "Should not show"})
         time.sleep(3)
-        s = eng.state()
         shown = wait_metric("notification_native", before, timeout=1)
-        step("paused notifications are received but not shown", shown is None and s["notifications"]["recent"][0]["outcome"] == "paused")
-        eng.send({"type": "resume_notifications"})
+        recent = notify_recent(eng.state())
+        step("paused notifications are received but not shown", shown is None and bool(recent) and "paused" in recent[0], recent[0] if recent else "")
+        plugin("resume")
 
         # Reconnect after an HA restart.
         if not args.skip_restart:
@@ -390,7 +408,8 @@ def main():
         hits = []
         for d in (CONFIG.parent, DATA.parent):
             for p in d.rglob("*"):
-                if p.is_file():
+                # Compiled plugins are binary and can match the patterns by chance.
+                if p.is_file() and p.suffix not in (".wasm", ".cwasm"):
                     text = p.read_bytes().decode("latin-1")
                     if re.search(r"[0-9a-f]{128}", text) or "refresh_token" in text or re.search(r"eyJ[\w-]{20,}\.", text):
                         hits.append(str(p))
@@ -398,7 +417,8 @@ def main():
 
         # Revoke from HA.
         s = eng.state()
-        button = s["ha"]["notify_entity"].replace("notify.", "button.") + "_revoke_login"
+        tpl = "{{ device_entities(device_id('%s')) | select('search', 'revoke') | list | join(',') }}" % s["ha"]["notify_entity"]
+        button = ha.post("/api/template", {"template": tpl}, token=ha.token).split(",")[0]
         ha.call("button", "press", {"entity_id": button})
         s = eng.wait(lambda s: s["ha"]["status"] == "signed_out_by_ha", 30, "signed out by HA")
         step("revoke in HA signs the desktop out", not (CONFIG / "login.dat").exists(), s["ha"]["detail"])

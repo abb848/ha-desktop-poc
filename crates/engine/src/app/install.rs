@@ -79,8 +79,8 @@ fn check_entry(p: &ManifestPlugin) -> Result<(), String> {
     if !id_ok {
         return Err("invalid plugin id".into());
     }
-    if p.api_version != 1 {
-        return Err(format!("needs plugin API version {}, this app has version 1", p.api_version));
+    if p.api_version != plugin_host::API_VERSION {
+        return Err(format!("built for plugin API {}, this app needs {}", p.api_version, plugin_host::API_VERSION));
     }
     let asset_ok = p.asset.ends_with(".wasm") && p.asset.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
     if !asset_ok {
@@ -368,7 +368,7 @@ mod tests {
             name: "x".into(),
             version: "0.1.0".into(),
             description: String::new(),
-            api_version: 1,
+            api_version: plugin_host::API_VERSION,
             release_tag: "v0.1.0".into(),
             asset: "demo_quick_toggle.wasm".into(),
             sha256: "a".repeat(64),

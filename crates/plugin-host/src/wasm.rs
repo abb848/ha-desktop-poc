@@ -12,8 +12,8 @@ use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 use crate::bindings::Plugin;
 use crate::bindings::ha_desktop::plugin::{host, types};
 use crate::{
-    EntityState, Grants, HostError, HostReply, HostRequest, LogLevel, Page, Permission, PluginEvent, PluginMsg,
-    StartSpec, UiAction,
+    DisplayRequest, EntityState, Grants, HostError, HostReply, HostRequest, LogLevel, Page, Permission, PluginEvent,
+    PluginMsg, StartSpec, TrayItem, UiAction,
 };
 
 /// The engine's epoch ticks every 100 ms; a call into a plugin may take this many ticks.
@@ -187,6 +187,50 @@ impl host::Host for State {
             return Err(HostError::Failed("too many widgets (200 at most)".into()));
         }
         self.ask(HostRequest::SetPage(crate::page_to_ipc(&page))).map(|_| ())
+    }
+
+    fn display(&mut self, request: DisplayRequest) -> Result<(), HostError> {
+        if !self.grants.has(&Permission::NotifyDisplay) {
+            return Err(self.denied("showing notifications on screen needs permission notify.display".into()));
+        }
+        let request = DisplayRequest { title: cap(request.title), message: cap(request.message), ..request };
+        self.ask(HostRequest::Display(request)).map(|_| ())
+    }
+
+    fn display_remove(&mut self, id: String) -> Result<(), HostError> {
+        if !self.grants.has(&Permission::NotifyDisplay) {
+            return Err(self.denied("managing the popup needs permission notify.display".into()));
+        }
+        self.ask(HostRequest::DisplayRemove(id)).map(|_| ())
+    }
+
+    fn display_clear(&mut self) -> Result<(), HostError> {
+        if !self.grants.has(&Permission::NotifyDisplay) {
+            return Err(self.denied("managing the popup needs permission notify.display".into()));
+        }
+        self.ask(HostRequest::DisplayClear).map(|_| ())
+    }
+
+    fn set_tray_items(&mut self, items: Vec<TrayItem>) -> Result<(), HostError> {
+        if !self.grants.has(&Permission::UiTray) {
+            return Err(self.denied("adding tray items needs permission ui.tray".into()));
+        }
+        if items.len() > 20 {
+            return Err(HostError::Failed("20 tray items at most".into()));
+        }
+        self.ask(HostRequest::SetTray(items)).map(|_| ())
+    }
+
+    fn set_timer(&mut self, id: String, after_ms: u32) {
+        let _ = self.to_engine.send(PluginMsg::Request {
+            id: self.id.clone(),
+            req: HostRequest::SetTimer { id, after_ms },
+            reply: mpsc::channel().0,
+        });
+    }
+
+    fn local_utc_offset(&mut self) -> i32 {
+        chrono::Local::now().offset().local_minus_utc()
     }
 
     fn storage_get(&mut self, key: String) -> Option<String> {

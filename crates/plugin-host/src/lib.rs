@@ -6,7 +6,6 @@
 //! call into a plugin must finish within 10 s. A plugin that traps, errors or overruns is
 //! reported as failed and stopped; the engine and other plugins keep running.
 
-pub mod native;
 pub mod permissions;
 mod wasm;
 
@@ -25,9 +24,13 @@ pub mod bindings {
 }
 
 pub use bindings::ha_desktop::plugin::types::{
-    Button, DesktopNotification, EntityState, Error as HostError, Event as PluginEvent, LogLevel, Page, PluginInfo,
-    SettingField, SettingKind, Toggle, UiAction, Widget,
+    Button, ChoiceField, DesktopNotification, DisplayRequest, DisplayStyle, EntityState, Error as HostError,
+    Event as PluginEvent, LogLevel, NumberField, Page, PluginInfo, SettingField, SettingKind, Toggle, TrayItem,
+    UiAction, Widget,
 };
+
+/// The plugin API version this host implements (`api_version` in plugin manifests).
+pub const API_VERSION: u32 = 2;
 
 /// What the engine needs to start a plugin.
 pub struct StartSpec {
@@ -48,6 +51,11 @@ pub enum HostRequest {
     CallService { domain: String, service: String, target: Option<String>, data_json: String },
     ShowNotification { title: String, message: String },
     SetPage(ipc::PluginPage),
+    Display(DisplayRequest),
+    DisplayRemove(String),
+    DisplayClear,
+    SetTray(Vec<TrayItem>),
+    SetTimer { id: String, after_ms: u32 },
 }
 
 #[derive(Debug)]
@@ -85,6 +93,20 @@ pub fn page_to_ipc(p: &Page) -> ipc::PluginPage {
             Widget::Value((l, v)) => W::Value { label: l.clone(), value: v.clone() },
             Widget::Toggle(t) => W::Toggle { id: t.id.clone(), label: t.label.clone(), on: t.on, enabled: t.enabled },
             Widget::Button(b) => W::Button { id: b.id.clone(), label: b.label.clone(), enabled: b.enabled },
+            Widget::Number(n) => W::Number {
+                id: n.id.clone(),
+                label: n.label.clone(),
+                value: n.value,
+                min: n.min,
+                max: n.max,
+                unit: n.unit.clone(),
+            },
+            Widget::Choice(c) => W::Choice {
+                id: c.id.clone(),
+                label: c.label.clone(),
+                options: c.options.clone(),
+                selected: c.selected.clone(),
+            },
             Widget::List(items) => W::List { items: items.clone() },
         })
         .collect();

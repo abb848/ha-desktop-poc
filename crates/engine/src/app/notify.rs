@@ -1,78 +1,42 @@
-//! The notifications module's side of the engine. The module itself (policy: de-duplication and
-//! pause) runs on the plugin interface (`module_notifications::plugin`); the engine provides the
-//! host service that shows what the module asks for: a native toast or the custom popup.
+//! Notifications in the engine:
+//! - notifications from HA (and `show-notification` calls from plugins) go to the plugin that
+//!   handles notifications (permission `notify.receive`), as `on-event(notification)`;
+//! - the display service draws what a plugin asks for (permission `notify.display`): a native
+//!   OS notification, or the custom popup (drawn natively; the ui process is only a fallback).
+//!
+//! Policy (de-duplication, pause, style, display time) lives in the notifications plugin.
 
 use std::collections::{HashMap, VecDeque};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use chrono::{Local, Utc};
+use chrono::Local;
 use ha_client::Notification;
-use ipc::{EngineToUi, NotificationStyle, NotificationsPatch, NotificationsView, PauseChoice, PopupItem, PopupView, RecentNotification};
-use module_notifications::plugin::{NotificationsPlugin, SETTINGS_KEY};
-use module_notifications::{Pause, native};
-use plugin_host::native::{HostApi, NativePlugin};
-use plugin_host::{DesktopNotification, EntityState, HostError, LogLevel, Page, PluginEvent};
+use ipc::{EngineToUi, PopupItem, PopupView};
+use notify_display::{clean_text, native};
+use plugin_host::{DesktopNotification, DisplayRequest, DisplayStyle, Permission, PluginEvent};
 use serde_json::json;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use super::{Engine, Event};
 use crate::metrics;
 
-const RECENT_MAX: usize = 20;
 /// The popup keeps at most this many notifications (oldest dropped).
 const POPUP_MAX: usize = 20;
+const TITLE_MAX: usize = 200;
+const MESSAGE_MAX: usize = 4000;
+/// How many receive times are kept for latency measurements.
+const RECEIVED_MAX: usize = 200;
 
+#[derive(Default)]
 pub struct NotifyState {
-    pub module: NotificationsPlugin,
-    pub recent: VecDeque<RecentNotification>,
     pub popup: Vec<PopupItem>,
+    /// Popup options from the latest display request: (take focus, always on top).
+    popup_opts: (bool, bool),
     /// Popup items not yet reported visible: id -> (received, ui process had to start).
     pub popup_pending: HashMap<String, (SystemTime, bool)>,
-}
-
-impl NotifyState {
-    pub fn new() -> Self {
-        Self {
-            module: NotificationsPlugin::default(),
-            recent: VecDeque::new(),
-            popup: Vec::new(),
-            popup_pending: HashMap::new(),
-        }
-    }
-}
-
-/// The host side for the notifications module: records what it asks to show.
-#[derive(Default)]
-struct NotifyHost {
-    shown: Option<(String, String)>,
-    paused: bool,
-}
-
-impl HostApi for NotifyHost {
-    fn log(&mut self, _level: LogLevel, message: String) {
-        if message.starts_with("paused:") {
-            self.paused = true;
-        } else {
-            tracing::debug!("notifications module: {message}");
-        }
-    }
-    fn get_state(&mut self, _entity_id: String) -> Result<EntityState, HostError> {
-        Err(HostError::PermissionDenied("not needed by the notifications module".into()))
-    }
-    fn call_service(&mut self, _d: String, _s: String, _t: Option<String>, _j: String) -> Result<(), HostError> {
-        Err(HostError::PermissionDenied("not needed by the notifications module".into()))
-    }
-    fn show_notification(&mut self, title: String, message: String) -> Result<(), HostError> {
-        self.shown = Some((title, message));
-        Ok(())
-    }
-    fn set_page(&mut self, _page: Page) -> Result<(), HostError> {
-        Err(HostError::PermissionDenied("its page is built in".into()))
-    }
-    fn storage_get(&mut self, _key: String) -> Option<String> {
-        None
-    }
-    fn storage_set(&mut self, _key: String, _value: String) {}
+    /// When notifications from HA arrived, by id, to time them when a plugin displays them.
+    received: HashMap<String, SystemTime>,
+    received_order: VecDeque<String>,
 }
 
 fn ts_ms(t: SystemTime) -> u128 {
@@ -84,80 +48,50 @@ fn local_time(t: SystemTime) -> String {
 }
 
 impl Engine {
-    pub(super) fn notifications_view(&self) -> NotificationsView {
-        let s = &self.settings.current.notifications;
-        NotificationsView {
-            style: s.style,
-            popup_take_focus: s.popup_take_focus,
-            popup_always_on_top: s.popup_always_on_top,
-            popup_seconds: s.popup_seconds,
-            paused: s.paused.as_ref().filter(|p| p.is_active(Utc::now())).map(Pause::describe),
-            recent: self.notify.recent.iter().cloned().collect(),
-        }
-    }
-
-    /// (Re)initialises the notifications module with the current settings.
-    pub(super) fn init_notifications_module(&mut self) {
-        let json = serde_json::to_string(&self.settings.current.notifications).unwrap_or_default();
-        let mut host = NotifyHost::default();
-        if let Err(e) = self.notify.module.init(&mut host, vec![(SETTINGS_KEY.to_string(), json)]) {
-            warn!("notifications module init: {e}");
-        }
-    }
-
-    /// A notification from HA (`from_ha`), a plugin or a local test: handed to the notifications
-    /// module as a plugin event; it decides, and asks the host (here) to show it.
-    pub(super) fn on_notification(&mut self, n: Notification, received_at: SystemTime, from_ha: bool) {
-        let mut host = NotifyHost::default();
-        let event = PluginEvent::Notification(DesktopNotification {
-            id: n.notification_id.clone(),
-            title: n.title.clone(),
-            message: n.message.clone(),
-        });
-        self.notify.module.on_event(&mut host, event);
-        let outcome = match (host.shown, host.paused) {
-            (Some((title, message)), _) => {
-                let style = self.settings.current.notifications.style;
-                match style {
-                    NotificationStyle::Native => {
-                        self.show_native(n.notification_id.clone(), title.clone(), message.clone(), received_at, from_ha)
-                    }
-                    NotificationStyle::Custom => {
-                        self.add_to_popup(n.notification_id.clone(), title.clone(), message.clone(), received_at)
+    /// A notification for this desktop, from HA (`from_ha`) or a plugin's `show-notification`.
+    /// Returns false when no plugin handles notifications.
+    pub(super) fn on_notification(&mut self, n: Notification, received_at: SystemTime, from_ha: bool) -> bool {
+        if from_ha {
+            let st = &mut self.notify;
+            if st.received.insert(n.notification_id.clone(), received_at).is_none() {
+                st.received_order.push_back(n.notification_id.clone());
+                while st.received_order.len() > RECEIVED_MAX {
+                    if let Some(old) = st.received_order.pop_front() {
+                        st.received.remove(&old);
                     }
                 }
-                let word = if style == NotificationStyle::Native { "native" } else { "custom" };
-                (word.to_string(), title, message)
             }
-            (None, true) => {
-                let title = n.title.clone().unwrap_or_else(|| "Home Assistant".into());
-                ("paused".to_string(), title, n.message.chars().take(4000).collect())
+        }
+        let event = DesktopNotification { id: n.notification_id.clone(), title: n.title.clone(), message: n.message.clone() };
+        let receivers = self.plugins_with(&Permission::NotifyReceive);
+        for r in &receivers {
+            if let Some(p) = self.running_plugin(r) {
+                p.event(PluginEvent::Notification(event.clone()));
             }
-            // Already seen: HA resent it before our ack arrived.
-            (None, false) => return,
-        };
-        let (outcome, title, message) = outcome;
-        info!(id = %n.notification_id, outcome, "notification");
-        self.notify.recent.push_front(RecentNotification {
-            id: n.notification_id,
-            received: local_time(received_at),
-            title: Some(title),
-            message,
-            outcome,
-        });
-        self.notify.recent.truncate(RECENT_MAX);
+        }
+        if receivers.is_empty() {
+            info!(id = %n.notification_id, "no plugin handles notifications; not shown");
+        } else {
+            debug!(id = %n.notification_id, "notification passed to {receivers:?}");
+        }
+        !receivers.is_empty()
     }
 
-    pub(super) fn test_notification(&mut self) {
-        let n = Notification {
-            notification_id: format!("test-{}", uuid::Uuid::new_v4()),
-            timestamp: Utc::now().to_rfc3339(),
-            title: Some("Test notification".into()),
-            message: "This is how notifications from Home Assistant will look.".into(),
-            data: json!({}),
-        };
-        self.on_notification(n, SystemTime::now(), false);
-        self.broadcast_state();
+    /// The display service: shows a notification as a plugin asked.
+    pub(super) fn display(&mut self, req: DisplayRequest) {
+        let title = clean_text(req.title.trim(), TITLE_MAX);
+        let title = if title.is_empty() { "Home Assistant".to_string() } else { title };
+        let message = clean_text(&req.message, MESSAGE_MAX);
+        let from_ha = self.notify.received.contains_key(&req.id);
+        let received_at = self.notify.received.get(&req.id).copied().unwrap_or_else(SystemTime::now);
+        info!(id = %req.id, style = ?req.style, "display");
+        match req.style {
+            DisplayStyle::Native => self.show_native(req.id, title, message, received_at, from_ha),
+            DisplayStyle::Popup => {
+                self.notify.popup_opts = (req.take_focus, req.always_on_top);
+                self.add_to_popup(req.id, title, message, received_at, req.close_after_seconds);
+            }
+        }
     }
 
     fn show_native(&self, id: String, title: String, message: String, received_at: SystemTime, from_ha: bool) {
@@ -168,7 +102,7 @@ impl Engine {
         });
     }
 
-    /// App messages (for example "signed out") as a native notification, whatever the style.
+    /// App messages (for example "signed out") as a native notification.
     pub(super) fn show_native_info(&self, message: &str) {
         let message = message.to_string();
         tokio::task::spawn_blocking(move || {
@@ -180,40 +114,33 @@ impl Engine {
 
     pub(super) fn on_native_shown(&mut self, id: String, received_at: SystemTime, shown_at: SystemTime, result: Result<(), String>, from_ha: bool) {
         match result {
-            Ok(()) => {
+            Ok(()) if from_ha => {
                 let ms = shown_at.duration_since(received_at).unwrap_or_default().as_secs_f64() * 1000.0;
-                if from_ha {
-                    metrics::record(
-                        &self.paths.metrics_file(),
-                        "notification_native",
-                        ms,
-                        json!({ "id": id, "received_ts_ms": ts_ms(received_at), "shown_ts_ms": ts_ms(shown_at) }),
-                    );
-                }
+                metrics::record(
+                    &self.paths.metrics_file(),
+                    "notification_native",
+                    ms,
+                    json!({ "id": id, "received_ts_ms": ts_ms(received_at), "shown_ts_ms": ts_ms(shown_at) }),
+                );
             }
-            Err(e) => {
-                warn!(id, "native notification failed: {e}");
-                if let Some(r) = self.notify.recent.iter_mut().find(|r| r.id == id) {
-                    r.outcome = format!("error: {e}");
-                }
-                self.broadcast_state();
-            }
+            Ok(()) => {}
+            Err(e) => warn!(id, "native notification failed: {e}"),
         }
     }
 
-    fn add_to_popup(&mut self, id: String, title: String, message: String, received_at: SystemTime) {
+    fn add_to_popup(&mut self, id: String, title: String, message: String, received_at: SystemTime, close_after: u32) {
         let process_cold = !self.native_popup && self.ui.is_none();
+        self.notify.popup.retain(|p| p.id != id);
         self.notify.popup.push(PopupItem { id: id.clone(), title: Some(title), message, received: local_time(received_at) });
         if self.notify.popup.len() > POPUP_MAX {
             let removed = self.notify.popup.remove(0);
             self.notify.popup_pending.remove(&removed.id);
         }
         self.notify.popup_pending.insert(id.clone(), (received_at, process_cold));
-        let seconds = self.settings.current.notifications.popup_seconds;
-        if seconds > 0 {
+        if close_after > 0 {
             let events = self.events.clone();
             tokio::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_secs(seconds.into())).await;
+                tokio::time::sleep(std::time::Duration::from_secs(close_after.min(3600).into())).await;
                 let _ = events.send(Event::PopupExpired(id));
             });
         }
@@ -221,32 +148,30 @@ impl Engine {
     }
 
     pub(super) fn popup_view(&self) -> PopupView {
-        let s = &self.settings.current.notifications;
         PopupView {
             items: self.notify.popup.clone(),
-            take_focus: s.popup_take_focus,
-            always_on_top: s.popup_always_on_top,
+            take_focus: self.notify.popup_opts.0,
+            always_on_top: self.notify.popup_opts.1,
             theme: self.settings.current.theme,
         }
     }
 
-    /// Sends the popup to the native popup (option B), or to the ui process (option A fallback).
+    /// Sends the popup to the native popup, or to the ui process (fallback).
     pub(super) fn push_popup(&mut self) {
         if self.native_popup {
-            let s = &self.settings.current.notifications;
             let dark = match self.settings.current.theme {
                 ipc::Theme::Dark => true,
                 ipc::Theme::Light => false,
                 ipc::Theme::System => native::system_prefers_dark(),
             };
-            let content = module_notifications::popup::PopupContent {
+            let content = notify_display::popup::PopupContent {
                 items: self.notify.popup.clone(),
-                take_focus: s.popup_take_focus,
-                always_on_top: s.popup_always_on_top,
+                take_focus: self.notify.popup_opts.0,
+                always_on_top: self.notify.popup_opts.1,
                 dark,
             };
             let events = self.events.clone();
-            module_notifications::popup::show(
+            notify_display::popup::show(
                 content,
                 Box::new(move |ids, created| drop(events.send(Event::NativePopupShown { ids, created }))),
             );
@@ -260,26 +185,24 @@ impl Engine {
     pub(super) fn on_popup_shown(&mut self, ids: Vec<String>, window_cold: bool) {
         let now = SystemTime::now();
         for id in ids {
-            if let Some((received_at, process_cold)) = self.notify.popup_pending.remove(&id) {
-                if id.starts_with("test-") {
-                    continue;
-                }
-                let ms = now.duration_since(received_at).unwrap_or_default().as_secs_f64() * 1000.0;
-                metrics::record(
-                    &self.paths.metrics_file(),
-                    "notification_custom",
-                    ms,
-                    json!({
-                        "id": id,
-                        "renderer": if self.native_popup { "native" } else { "webview" },
-                        "ui_process_cold": process_cold,
-                        "window_cold": window_cold,
-                        "keep_ui_ready": self.settings.current.keep_ui_ready,
-                        "received_ts_ms": ts_ms(received_at),
-                        "shown_ts_ms": ts_ms(now),
-                    }),
-                );
+            let Some((received_at, process_cold)) = self.notify.popup_pending.remove(&id) else { continue };
+            if !self.notify.received.contains_key(&id) {
+                continue; // not from HA (a test or a plugin): nothing to time
             }
+            let ms = now.duration_since(received_at).unwrap_or_default().as_secs_f64() * 1000.0;
+            metrics::record(
+                &self.paths.metrics_file(),
+                "notification_custom",
+                ms,
+                json!({
+                    "id": id,
+                    "renderer": if self.native_popup { "native" } else { "webview" },
+                    "ui_process_cold": process_cold,
+                    "window_cold": window_cold,
+                    "received_ts_ms": ts_ms(received_at),
+                    "shown_ts_ms": ts_ms(now),
+                }),
+            );
         }
     }
 
@@ -296,42 +219,5 @@ impl Engine {
         self.notify.popup.clear();
         self.notify.popup_pending.clear();
         self.push_popup();
-    }
-
-    pub(super) fn update_notifications(&mut self, patch: NotificationsPatch) {
-        let s = &mut self.settings.current.notifications;
-        if let Some(v) = patch.style {
-            s.style = v;
-        }
-        if let Some(v) = patch.popup_take_focus {
-            s.popup_take_focus = v;
-        }
-        if let Some(v) = patch.popup_always_on_top {
-            s.popup_always_on_top = v;
-        }
-        if let Some(v) = patch.popup_seconds {
-            s.popup_seconds = v.min(module_notifications::POPUP_SECONDS_MAX);
-        }
-        self.save_settings();
-        self.init_notifications_module();
-        self.broadcast_state();
-    }
-
-    pub(super) fn pause_notifications(&mut self, choice: Option<PauseChoice>) {
-        let pause = choice.map(|c| Pause::from_choice(c, Local::now()));
-        if let Some(Pause::Until { until }) = &pause {
-            // Refresh the ui when the pause ends.
-            let events = self.events.clone();
-            let wait = (*until - Utc::now()).to_std().unwrap_or_default();
-            tokio::spawn(async move {
-                tokio::time::sleep(wait + std::time::Duration::from_secs(1)).await;
-                let _ = events.send(Event::Refresh);
-            });
-        }
-        info!(?pause, "notifications pause changed");
-        self.settings.current.notifications.paused = pause;
-        self.save_settings();
-        self.init_notifications_module();
-        self.broadcast_state();
     }
 }

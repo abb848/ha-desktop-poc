@@ -3,15 +3,20 @@
 //! Layout on disk, per plugin, in `<data>/plugins/<id>/`:
 //! - `plugin.json`: what was installed and what the user approved (`Installed`)
 //! - `plugin.wasm`: the component; `plugin.cwasm`: compiled-code cache; `storage.json`: its storage
+//!
+//! Plugins shipped with the app are in `plugins/<id>/` next to the executable (`plugin.json` and
+//! `plugin.wasm`; the app never writes there). For those, the user's folder only holds their
+//! changes (on/off, approvals, settings, storage) and no `plugin.wasm`. A plugin installed from
+//! GitHub with the same id (a `plugin.wasm` in the user's folder) replaces the shipped one.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 
-use ipc::{PermissionView, PluginPage, PluginStatus, PluginView, SettingView};
+use ipc::{EngineToUi, PermissionView, PluginPage, PluginStatus, PluginView, SettingView};
 use plugin_host::{
     EntityState, Grants, HostError, HostReply, HostRequest, LogLevel, Permission, PluginEvent, PluginInfo, PluginMsg,
-    PluginRuntime, RunningPlugin, SettingKind, StartSpec, UiAction,
+    PluginRuntime, RunningPlugin, SettingKind, StartSpec, TrayItem, UiAction,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -59,10 +64,25 @@ pub struct Entry {
     log: VecDeque<String>,
     load_ms: Option<f64>,
     grants: Grants,
+    pub tray_items: Vec<TrayItem>,
+    timers: HashMap<String, tokio::task::JoinHandle<()>>,
+}
+
+impl Entry {
+    fn stop(&mut self) {
+        self.running = None;
+        self.pages.clear();
+        self.tray_items.clear();
+        for (_, t) in self.timers.drain() {
+            t.abort();
+        }
+    }
 }
 
 pub struct PluginsState {
     dir: PathBuf,
+    /// Plugins shipped with the app, next to the executable.
+    shipped_dir: Option<PathBuf>,
     runtime: Option<PluginRuntime>,
     pub entries: BTreeMap<String, Entry>,
     /// HA entity states, kept while any plugin is enabled.
@@ -71,7 +91,21 @@ pub struct PluginsState {
 
 impl PluginsState {
     pub fn new(data_dir: &std::path::Path) -> Self {
-        Self { dir: data_dir.join("plugins"), runtime: None, entries: BTreeMap::new(), states: HashMap::new() }
+        let shipped_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("plugins")));
+        Self { dir: data_dir.join("plugins"), shipped_dir, runtime: None, entries: BTreeMap::new(), states: HashMap::new() }
+    }
+
+    fn shipped_plugin_dir(&self, id: &str) -> Option<PathBuf> {
+        self.shipped_dir.as_ref().map(|d| d.join(id)).filter(|d| d.join("plugin.wasm").is_file())
+    }
+
+    /// The component to run: the user's installed copy, or else the one shipped with the app.
+    fn wasm_path(&self, id: &str) -> (PathBuf, bool) {
+        let own = self.plugin_dir(id).join("plugin.wasm");
+        match self.shipped_plugin_dir(id) {
+            Some(d) if !own.is_file() => (d.join("plugin.wasm"), true),
+            _ => (own, false),
+        }
     }
 
     pub fn plugin_dir(&self, id: &str) -> PathBuf {
@@ -80,7 +114,12 @@ impl PluginsState {
 
     /// Whether the HA connection should follow entity states.
     pub fn wants_states(&self) -> bool {
-        self.entries.values().any(|e| e.inst.enabled)
+        self.entries.values().any(|e| e.inst.enabled && e.inst.fully_granted())
+    }
+
+    /// Whether the HA connection should subscribe to this desktop's notifications.
+    pub fn wants_notifications(&self) -> bool {
+        self.entries.values().any(|e| e.inst.enabled && e.inst.fully_granted() && e.grants.has(&Permission::NotifyReceive))
     }
 }
 
@@ -98,28 +137,60 @@ fn valid_id(id: &str) -> bool {
 }
 
 impl Engine {
-    /// Loads installed plugins from disk and starts the enabled, approved ones.
+    /// Loads installed and shipped plugins from disk and starts the enabled, approved ones.
     pub(super) fn load_plugins(&mut self) {
-        let Ok(dirs) = std::fs::read_dir(&self.plugins.dir) else { return };
-        for d in dirs.flatten() {
-            let file = d.path().join("plugin.json");
-            let inst: Installed = match std::fs::read(&file).map_err(|e| e.to_string()).and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string())) {
-                Ok(i) => i,
-                Err(e) => {
-                    warn!(path = %file.display(), "skipping plugin: {e}");
-                    continue;
+        let mut ids: Vec<String> = Vec::new();
+        for dir in [Some(self.plugins.dir.clone()), self.plugins.shipped_dir.clone()].into_iter().flatten() {
+            for d in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let id = d.file_name().to_string_lossy().into_owned();
+                if d.path().is_dir() && valid_id(&id) && !ids.contains(&id) {
+                    ids.push(id);
                 }
-            };
-            if !valid_id(&inst.id) || d.file_name().to_string_lossy() != inst.id {
-                warn!(id = inst.id, "skipping plugin with an invalid id");
-                continue;
             }
-            self.add_plugin_entry(inst);
+        }
+        for id in &ids {
+            if let Some(inst) = self.read_installed(id) {
+                self.add_plugin_entry(inst);
+            }
         }
         let ids: Vec<String> = self.plugins.entries.keys().cloned().collect();
         for id in ids {
             self.start_plugin_if_allowed(&id);
         }
+    }
+
+    /// What is known about a plugin: the user's `plugin.json`, or for a shipped plugin the
+    /// shipped `plugin.json` with the user's choices on top.
+    fn read_installed(&self, id: &str) -> Option<Installed> {
+        let read = |dir: PathBuf| -> Option<Installed> {
+            let file = dir.join("plugin.json");
+            let bytes = std::fs::read(&file).ok()?;
+            match serde_json::from_slice::<Installed>(&bytes) {
+                Ok(i) if i.id == id => Some(i),
+                Ok(_) => {
+                    warn!(path = %file.display(), "skipping plugin: the id does not match its folder");
+                    None
+                }
+                Err(e) => {
+                    warn!(path = %file.display(), "skipping plugin: {e}");
+                    None
+                }
+            }
+        };
+        let own = read(self.plugins.plugin_dir(id));
+        let (_, shipped) = self.plugins.wasm_path(id);
+        if !shipped {
+            return own;
+        }
+        let mut inst = read(self.plugins.shipped_plugin_dir(id)?)?;
+        if let Some(own) = own {
+            inst.enabled = own.enabled;
+            // Approvals carry over; anything a newer shipped version adds needs approving again.
+            inst.granted = own.granted.into_iter().filter(|g| inst.requested.contains(g)).collect();
+            inst.settings = own.settings;
+        }
+        inst.source = Some("comes with the app".into());
+        Some(inst)
     }
 
     /// Adds (or replaces) an installed plugin's entry, stopped.
@@ -136,7 +207,19 @@ impl Engine {
             PluginStatus::Disabled
         };
         let id = inst.id.clone();
-        let entry = Entry { inst, running: None, status, error: None, info: None, pages: Vec::new(), log: VecDeque::new(), load_ms: None, grants };
+        let entry = Entry {
+            inst,
+            running: None,
+            status,
+            error: None,
+            info: None,
+            pages: Vec::new(),
+            log: VecDeque::new(),
+            load_ms: None,
+            grants,
+            tray_items: Vec::new(),
+            timers: HashMap::new(),
+        };
         self.plugins.entries.insert(id, entry);
     }
 
@@ -151,11 +234,33 @@ impl Engine {
         }
     }
 
+    /// Restarts the HA connection if plugins now need different subscriptions.
+    pub(super) fn refresh_ha_subscriptions(&mut self) {
+        let wanted = (self.plugins.wants_states(), self.plugins.wants_notifications());
+        if self.ha.handle.is_some() && wanted != (self.ha_states_subscribed, self.ha_notifications_subscribed) {
+            self.restart_ha();
+        }
+    }
+
+    /// Plugins that are running and were granted this permission.
+    pub(super) fn plugins_with(&self, p: &Permission) -> Vec<String> {
+        self.plugins.entries.values().filter(|e| e.running.is_some() && e.grants.has(p)).map(|e| e.inst.id.clone()).collect()
+    }
+
+    pub(super) fn running_plugin(&self, id: &str) -> Option<&RunningPlugin> {
+        self.plugins.entries.get(id).and_then(|e| e.running.as_ref())
+    }
+
     pub(super) fn start_plugin_if_allowed(&mut self, id: &str) {
-        let wants_before = self.ha_states_subscribed;
+        self.start_plugin_inner(id);
+        self.refresh_ha_subscriptions();
+        self.update_tray();
+    }
+
+    fn start_plugin_inner(&mut self, id: &str) {
+        let (wasm, _) = self.plugins.wasm_path(id);
         let Some(e) = self.plugins.entries.get_mut(id) else { return };
-        e.running = None;
-        e.pages.clear();
+        e.stop();
         if !e.inst.fully_granted() {
             e.status = PluginStatus::NeedsApproval;
             return;
@@ -175,9 +280,12 @@ impl Engine {
             }
         }
         let dir = self.plugins.dir.join(id);
+        if let Err(err) = std::fs::create_dir_all(&dir) {
+            warn!(id, "creating the plugin's folder failed: {err}");
+        }
         let spec = StartSpec {
             id: id.to_string(),
-            wasm: dir.join("plugin.wasm"),
+            wasm,
             cache: dir.join("plugin.cwasm"),
             grants: e.grants.clone(),
             settings: e.inst.settings.clone(),
@@ -197,10 +305,6 @@ impl Engine {
         let runtime = self.plugins.runtime.as_ref().expect("runtime");
         e.running = Some(runtime.start(spec, tx));
         info!(id, "starting plugin");
-        // The first enabled plugin turns on state following in the HA connection.
-        if !wants_before && self.ha.handle.is_some() && self.plugins.wants_states() {
-            self.restart_ha();
-        }
     }
 
     fn plugin_log(&mut self, id: &str, line: String) {
@@ -235,7 +339,7 @@ impl Engine {
                 if let Some(e) = self.plugins.entries.get_mut(&id) {
                     e.status = PluginStatus::Running;
                     e.load_ms = Some(load_ms);
-                    let size = std::fs::metadata(self.plugins.dir.join(&id).join("plugin.wasm")).map(|m| m.len()).unwrap_or(0);
+                    let size = std::fs::metadata(self.plugins.wasm_path(&id).0).map(|m| m.len()).unwrap_or(0);
                     metrics::record(&self.paths.metrics_file(), "plugin_load", load_ms, json!({ "id": id, "wasm_bytes": size }));
                 }
                 self.plugin_log(&id, format!("started in {load_ms:.0} ms"));
@@ -255,12 +359,12 @@ impl Engine {
                 // A trap message has a long backtrace: keep the first line for display.
                 let short = error.lines().next().unwrap_or(&error).to_string();
                 if let Some(e) = self.plugins.entries.get_mut(&id) {
-                    e.running = None;
+                    e.stop();
                     e.status = PluginStatus::Failed;
                     e.error = Some(short.clone());
-                    e.pages.clear();
                 }
                 self.plugin_log(&id, format!("failed: {error}"));
+                self.update_tray();
             }
             PluginMsg::Stopped { id } => {
                 self.plugin_log(&id, "stopped".into());
@@ -305,8 +409,45 @@ impl Engine {
                     message,
                     data: json!({}),
                 };
-                self.on_notification(n, std::time::SystemTime::now(), false);
+                let r = if self.on_notification(n, std::time::SystemTime::now(), false) {
+                    Ok(HostReply::Done)
+                } else {
+                    Err(HostError::Failed("no notifications plugin is installed".into()))
+                };
+                let _ = reply.send(r);
+            }
+            HostRequest::Display(req) => {
+                self.display(req);
                 let _ = reply.send(Ok(HostReply::Done));
+            }
+            HostRequest::DisplayRemove(nid) => {
+                self.dismiss_popup_item(&nid);
+                let _ = reply.send(Ok(HostReply::Done));
+            }
+            HostRequest::DisplayClear => {
+                self.clear_popup();
+                let _ = reply.send(Ok(HostReply::Done));
+            }
+            HostRequest::SetTray(items) => {
+                if let Some(e) = self.plugins.entries.get_mut(id) {
+                    e.tray_items = items;
+                }
+                self.update_tray();
+                let _ = reply.send(Ok(HostReply::Done));
+            }
+            HostRequest::SetTimer { id: timer, after_ms } => {
+                let events = self.events.clone();
+                let plugin = id.to_string();
+                let t = timer.clone();
+                let handle = tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(after_ms.into())).await;
+                    let _ = events.send(Event::PluginTimer { plugin, timer: t });
+                });
+                if let Some(e) = self.plugins.entries.get_mut(id)
+                    && let Some(old) = e.timers.insert(timer, handle)
+                {
+                    old.abort();
+                }
             }
             HostRequest::SetPage(page) => {
                 if let Some(e) = self.plugins.entries.get_mut(id) {
@@ -356,12 +497,32 @@ impl Engine {
         }
     }
 
-    pub(super) fn plugin_ui_action(&mut self, plugin: &str, page: String, widget: String, toggled: Option<bool>) {
+    pub(super) fn plugin_ui_action(&mut self, plugin: &str, page: String, widget: String, toggled: Option<bool>, value: Option<String>) {
         let Some(r) = self.plugins.entries.get(plugin).and_then(|e| e.running.as_ref()) else { return };
-        r.ui_action(match toggled {
-            Some(on) => UiAction::Toggled((page, widget, on)),
-            None => UiAction::Pressed((page, widget)),
+        r.ui_action(match (toggled, value) {
+            (Some(on), _) => UiAction::Toggled((page, widget, on)),
+            (None, Some(v)) => UiAction::Changed((page, widget, v.chars().take(1000).collect())),
+            (None, None) => UiAction::Pressed((page, widget)),
         });
+    }
+
+    pub(super) fn on_plugin_timer(&mut self, plugin: &str, timer: String) {
+        if let Some(e) = self.plugins.entries.get_mut(plugin) {
+            e.timers.remove(&timer);
+            if let Some(r) = &e.running {
+                r.event(PluginEvent::Timer(timer));
+            }
+        }
+    }
+
+    /// The tray menu sections added by plugins: (plugin id, plugin name, items).
+    pub(super) fn plugin_tray_sections(&self) -> Vec<(String, String, Vec<TrayItem>)> {
+        self.plugins
+            .entries
+            .values()
+            .filter(|e| e.running.is_some() && !e.tray_items.is_empty())
+            .map(|e| (e.inst.id.clone(), e.inst.name.clone(), e.tray_items.clone()))
+            .collect()
     }
 
     pub(super) fn plugin_set_enabled(&mut self, id: &str, enabled: bool) {
@@ -409,14 +570,28 @@ impl Engine {
     }
 
     pub(super) fn plugin_remove(&mut self, id: &str) {
-        if self.plugins.entries.remove(id).is_none() {
+        if self.plugins.wasm_path(id).1 {
+            self.send_ui(EngineToUi::Error {
+                context: "plugins".into(),
+                message: "Plugins that come with the app can be switched off but not removed.".into(),
+            });
             return;
         }
+        let Some(mut e) = self.plugins.entries.remove(id) else { return };
+        e.stop();
         let dir = self.plugins.plugin_dir(id);
         if let Err(e) = std::fs::remove_dir_all(&dir) {
             warn!(id, "removing the plugin folder failed: {e}");
         }
         info!(id, "plugin removed");
+        // Removing an installed update brings back the version shipped with the app.
+        if let Some(inst) = self.read_installed(id) {
+            self.add_plugin_entry(inst);
+            self.start_plugin_if_allowed(id);
+        } else {
+            self.refresh_ha_subscriptions();
+            self.update_tray();
+        }
         self.broadcast_state();
     }
 
@@ -463,6 +638,7 @@ impl Engine {
                     version: e.inst.version.clone(),
                     description: e.inst.description.clone(),
                     source: e.inst.source.clone(),
+                    shipped: self.plugins.wasm_path(&e.inst.id).1,
                     status: e.status,
                     error: e.error.clone(),
                     permissions,

@@ -1,4 +1,4 @@
-/// HA Desktop plugin API, version 1 (POC).
+/// HA Desktop plugin API, version 2 (POC).
 ///
 /// The single source of truth for community plugins (Wasm components) and built-in modules
 /// (native Rust, using bindings generated from this file).
@@ -6,7 +6,7 @@
 /// Plugins never see the HA token, the HA address, the file system or the network. Every HA
 /// access goes through `host`, and the engine checks each call against the permissions the user
 /// approved at install. Calls without permission return `error.permission-denied`.
-package ha-desktop:plugin@0.1.0;
+package ha-desktop:plugin@0.2.0;
 
 interface types {
     /// An HA entity's state. `attributes-json` is a JSON object.
@@ -23,9 +23,11 @@ interface types {
         state-changed(entity-state),
         /// HA went away or came back.
         connection(bool),
-        /// A notification sent to this desktop. In the POC only the built-in notifications
-        /// module receives these.
+        /// A notification for this desktop: sent from HA, or asked for by another plugin with
+        /// `show-notification`. Needs `notify.receive`.
         notification(desktop-notification),
+        /// A timer set with `set-timer` ran out.
+        timer(string),
     }
 
     record desktop-notification {
@@ -61,6 +63,25 @@ interface types {
         enabled: bool,
     }
 
+    /// A whole number the user can type, for example a number of seconds.
+    record number-field {
+        id: string,
+        label: string,
+        value: s32,
+        min: s32,
+        max: s32,
+        /// Shown after the field, for example "seconds".
+        unit: string,
+    }
+
+    /// One of several options. `options` are (value, label) pairs.
+    record choice-field {
+        id: string,
+        label: string,
+        options: list<tuple<string, string>>,
+        selected: string,
+    }
+
     /// One element of a page. Text is always plain text.
     variant widget {
         heading(string),
@@ -71,6 +92,8 @@ interface types {
         value(tuple<string, string>),
         toggle(toggle),
         button(button),
+        number(number-field),
+        choice(choice-field),
         /// A bulleted list of plain-text items.
         %list(list<string>),
     }
@@ -83,10 +106,43 @@ interface types {
     }
 
     variant ui-action {
-        /// (page id, widget id)
+        /// (page id, widget id). Tray items arrive with page id "tray".
         pressed(tuple<string, string>),
         /// (page id, widget id, new value)
         toggled(tuple<string, string, bool>),
+        /// A number or choice changed: (page id, widget id, new value as text).
+        changed(tuple<string, string, string>),
+    }
+
+    // ---- notifications display (a host service) ----
+
+    enum display-style {
+        /// The OS notification system (Windows toasts).
+        native,
+        /// The app's own popup, drawn natively by the engine.
+        popup,
+    }
+
+    record display-request {
+        /// Unique per notification; `display-remove` takes it.
+        id: string,
+        title: string,
+        message: string,
+        style: display-style,
+        /// Popup only: close it after this many seconds; 0 keeps it until the user closes it.
+        close-after-seconds: u32,
+        /// Popup only.
+        take-focus: bool,
+        /// Popup only.
+        always-on-top: bool,
+    }
+
+    /// An item in the plugin's section of the tray menu. Presses arrive as
+    /// `ui-action.pressed(("tray", id))`.
+    record tray-item {
+        id: string,
+        label: string,
+        enabled: bool,
     }
 
     // ---- settings (shown by the app in the plugin manager) ----
@@ -111,7 +167,7 @@ interface types {
 
 /// What the engine provides to plugins.
 interface host {
-    use types.{entity-state, error, log-level, page};
+    use types.{entity-state, error, log-level, page, display-request, tray-item};
 
     /// Always allowed. Shown in the plugin manager.
     log: func(level: log-level, message: string);
@@ -123,8 +179,26 @@ interface host {
     /// for that service. `data-json` is a JSON object (use "{}" for none).
     call-service: func(domain: string, service: string, target: option<string>, data-json: string) -> result<_, error>;
 
-    /// Needs `notify.show`. Goes through the notifications module (pause and style apply).
+    /// Needs `notify.show`. Hands the notification to the plugin that handles notifications
+    /// (`notify.receive`), so its pause and style settings apply. Fails if none is installed.
     show-notification: func(title: string, message: string) -> result<_, error>;
+
+    /// Needs `notify.display`. Shows a notification now, as a toast or in the popup.
+    display: func(request: display-request) -> result<_, error>;
+
+    /// Needs `notify.display`. Removes one notification from the popup, or all of them.
+    display-remove: func(id: string) -> result<_, error>;
+    display-clear: func() -> result<_, error>;
+
+    /// Needs `ui.tray`. Replaces the plugin's items in the tray menu (shown under its name).
+    set-tray-items: func(items: list<tray-item>) -> result<_, error>;
+
+    /// Always allowed. After `after-ms` milliseconds the plugin gets `event.timer(id)`.
+    /// Setting a timer with the same id again replaces it.
+    set-timer: func(id: string, after-ms: u32);
+
+    /// Always allowed. The desktop's current offset from UTC in seconds (for local times).
+    local-utc-offset: func() -> s32;
 
     /// Needs `ui.pages`. Adds or replaces the page with this id in the main window.
     set-page: func(page: page) -> result<_, error>;

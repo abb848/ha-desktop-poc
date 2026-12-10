@@ -48,14 +48,13 @@ enum Event {
     SignInDone(Result<ha_client::Credentials, String>),
     SignInUrl(String),
     NativeShown { id: String, received_at: SystemTime, shown_at: SystemTime, result: Result<(), String>, from_ha: bool },
-    /// Something time-based changed (for example a pause ended): resend the state.
-    Refresh,
     Tray(crate::tray::TrayAction),
+    PluginTimer { plugin: String, timer: String },
     /// A popup notification's display time ran out.
     PopupExpired(String),
     /// The native popup is on screen with these ids.
     NativePopupShown { ids: Vec<String>, created: bool },
-    NativePopupAction(module_notifications::popup::PopupAction),
+    NativePopupAction(notify_display::popup::PopupAction),
     /// The OS reported a network change (debounced).
     NetworkChanged,
     Plugin(plugin_host::PluginMsg),
@@ -105,6 +104,7 @@ struct Engine {
     plugins: plugins::PluginsState,
     /// The running HA connection follows entity states (for plugins).
     ha_states_subscribed: bool,
+    ha_notifications_subscribed: bool,
     install: install::InstallState,
 }
 
@@ -148,21 +148,21 @@ pub async fn run(mut listener: Listener, paths: Paths, args: Args) -> Result<()>
         pending_show: None,
         creds_store,
         ha: ha::HaState::new(creds),
-        notify: notify::NotifyState::new(),
+        notify: notify::NotifyState::default(),
         tray: None,
         tray_shown: Default::default(),
         native_popup: false,
         last_open_request: None,
         plugins: plugins::PluginsState::new(&paths_data_dir),
         ha_states_subscribed: false,
+        ha_notifications_subscribed: false,
         install: Default::default(),
     };
     let popup_events = engine.events.clone();
-    match module_notifications::popup::start(std::sync::Arc::new(move |a| drop(popup_events.send(Event::NativePopupAction(a))))) {
+    match notify_display::popup::start(std::sync::Arc::new(move |a| drop(popup_events.send(Event::NativePopupAction(a))))) {
         Ok(()) => engine.native_popup = true,
         Err(e) => warn!("native popup unavailable, using the ui process for popups: {e}"),
     }
-    engine.init_notifications_module();
     engine.load_plugins();
     engine.restart_ha();
     let net_events = engine.events.clone();
@@ -191,7 +191,7 @@ pub async fn run(mut listener: Listener, paths: Paths, args: Args) -> Result<()>
     }
     engine.shutdown_ui(&mut rx).await;
     if engine.native_popup {
-        module_notifications::popup::stop();
+        notify_display::popup::stop();
     }
     if let Some(tray) = engine.tray.take() {
         tray.shutdown();
@@ -226,9 +226,9 @@ impl Engine {
             Event::NativeShown { id, received_at, shown_at, result, from_ha } => {
                 self.on_native_shown(id, received_at, shown_at, result, from_ha)
             }
-            Event::Refresh => self.broadcast_state(),
             Event::PopupExpired(id) => self.dismiss_popup_item(&id),
             Event::Plugin(msg) => self.on_plugin_msg(msg),
+            Event::PluginTimer { plugin, timer } => self.on_plugin_timer(&plugin, timer),
             Event::Install(ev) => self.on_install_event(ev),
             Event::NetworkChanged => {
                 if let Some((_, h)) = &self.ha.handle {
@@ -238,15 +238,16 @@ impl Engine {
             }
             Event::NativePopupShown { ids, created } => self.on_popup_shown(ids, created),
             Event::NativePopupAction(action) => match action {
-                module_notifications::popup::PopupAction::Dismiss(id) => self.dismiss_popup_item(&id),
-                module_notifications::popup::PopupAction::Clear => self.clear_popup(),
+                notify_display::popup::PopupAction::Dismiss(id) => self.dismiss_popup_item(&id),
+                notify_display::popup::PopupAction::Clear => self.clear_popup(),
             },
             Event::Tray(action) => {
                 use crate::tray::TrayAction;
                 match action {
                     TrayAction::Open => self.request_show(),
-                    TrayAction::Pause(choice) => self.pause_notifications(Some(choice)),
-                    TrayAction::Resume => self.pause_notifications(None),
+                    TrayAction::Plugin { plugin, item } => {
+                        self.plugin_ui_action(&plugin, "tray".into(), item, None, None);
+                    }
                     TrayAction::Quit => {
                         info!("quit from the tray");
                         return Flow::Quit;
@@ -431,13 +432,8 @@ impl Engine {
                     self.send(id, EngineToUi::Error { context: "modules".into(), message: format!("Unknown module {module}") });
                 } else {
                     info!(module, enabled, "module switched");
-                    let restart = module == "notifications" && self.module_enabled(&module) != enabled;
                     self.settings.current.modules.insert(module, enabled);
                     self.save_and_broadcast(id);
-                    if restart {
-                        self.restart_ha();
-                        self.broadcast_state();
-                    }
                 }
             }
             UiToEngine::UpdateSettings { patch } => self.update_settings(id, patch),
@@ -445,12 +441,10 @@ impl Engine {
             UiToEngine::SignInToken { token } => self.sign_in_token(id, token),
             UiToEngine::CancelSignIn => self.cancel_sign_in(),
             UiToEngine::SignOut => self.sign_out(None),
-            UiToEngine::UpdateNotifications { patch } => self.update_notifications(patch),
-            UiToEngine::PauseNotifications { pause } => self.pause_notifications(Some(pause)),
-            UiToEngine::ResumeNotifications => self.pause_notifications(None),
-            UiToEngine::TestNotification => self.test_notification(),
             UiToEngine::PopupShown { ids, cold } if role == Some(Role::Ui) => self.on_popup_shown(ids, cold),
-            UiToEngine::PluginUiAction { plugin, page, widget, toggled } => self.plugin_ui_action(&plugin, page, widget, toggled),
+            UiToEngine::PluginUiAction { plugin, page, widget, toggled, value } => {
+                self.plugin_ui_action(&plugin, page, widget, toggled, value)
+            }
             UiToEngine::PluginSetEnabled { plugin, enabled } => self.plugin_set_enabled(&plugin, enabled),
             UiToEngine::PluginApprove { plugin } => self.plugin_approve(&plugin),
             UiToEngine::PluginRevoke { plugin, permission } => self.plugin_revoke(&plugin, &permission),
@@ -517,39 +511,37 @@ impl Engine {
         }
     }
 
-    fn module_enabled(&self, id: &str) -> bool {
-        modules::infos(&self.settings.current.modules).iter().any(|m| m.id == id && m.enabled)
-    }
-
-    fn save_settings(&mut self) {
-        if let Err(e) = self.settings.save() {
-            error!("saving settings failed: {e:#}");
-        }
-    }
-
     fn broadcast_state(&self) {
         self.send_ui(EngineToUi::State(self.state()));
         self.update_tray();
     }
 
     fn tray_status(&self) -> crate::tray::TrayStatus {
-        use crate::tray::{TrayColor, TrayStatus};
+        use crate::tray::{TrayColor, TraySection, TrayStatus};
         use ipc::HaStatus;
         let (color, text) = match self.ha.view.status {
             HaStatus::Connected => (TrayColor::Connected, "Connected to Home Assistant"),
-            HaStatus::Connecting => (TrayColor::Connecting, "Connecting to Home Assistant…"),
-            HaStatus::Disconnected => (TrayColor::Connecting, "Not connected, retrying…"),
-            HaStatus::SigningIn => (TrayColor::Connecting, "Signing in…"),
+            HaStatus::Connecting => (TrayColor::Connecting, "Connecting to Home Assistant?"),
+            HaStatus::Disconnected => (TrayColor::Connecting, "Not connected, retrying?"),
+            HaStatus::SigningIn => (TrayColor::Connecting, "Signing in?"),
             HaStatus::NotConfigured => (TrayColor::Problem, "Not set up: open HA Desktop"),
             HaStatus::SignedOut => (TrayColor::Problem, "Not signed in"),
             HaStatus::SignedOutByHa => (TrayColor::Problem, "Signed out by Home Assistant"),
             HaStatus::Error => (TrayColor::Problem, "Stopped: open HA Desktop for details"),
         };
-        let paused = self.notifications_view().paused.map(|p| format!("Notifications paused {p}"));
-        TrayStatus { color, text: text.to_string(), paused }
+        let sections = self
+            .plugin_tray_sections()
+            .into_iter()
+            .map(|(plugin, title, items)| TraySection {
+                plugin,
+                title,
+                items: items.into_iter().map(|i| (i.id, i.label, i.enabled)).collect(),
+            })
+            .collect();
+        TrayStatus { color, text: text.to_string(), sections }
     }
 
-    fn update_tray(&self) {
+    pub(super) fn update_tray(&self) {
         let Some(tray) = &self.tray else { return };
         let status = self.tray_status();
         let mut shown = self.tray_shown.borrow_mut();
@@ -577,7 +569,6 @@ impl Engine {
             settings: self.settings.view(),
             modules: modules::infos(&self.settings.current.modules),
             ha: self.ha.view.clone(),
-            notifications: self.notifications_view(),
             plugins: self.plugin_views(),
             entity_ids: if self.plugins.entries.is_empty() { Vec::new() } else { self.entity_ids() },
             plugin_repo: self.install.repo.clone(),
@@ -695,7 +686,7 @@ fn prepare_native_notifications(paths: &Paths) {
     if let Err(e) = std::fs::write(&icon, ICON) {
         warn!("writing the notification icon failed: {e}");
     }
-    if let Err(e) = module_notifications::native::prepare(Some(&icon)) {
+    if let Err(e) = notify_display::native::prepare(Some(&icon)) {
         warn!("registering for native notifications failed: {e}");
     }
 }

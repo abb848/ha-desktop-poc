@@ -1,13 +1,13 @@
 //! Windows tray icon on its own thread with a Win32 message loop. The engine sends updates
-//! through a channel and wakes the loop with a thread message.
+//! through a channel and wakes the loop with a thread message; the menu is rebuilt on each update.
 
-use std::sync::mpsc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use ipc::PauseChoice;
 use tracing::{info, warn};
-use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -55,28 +55,31 @@ fn icon(status: &TrayStatus) -> Option<Icon> {
     Icon::from_rgba(icon_rgba(status.color), 32, 32).ok()
 }
 
-fn tooltip(status: &TrayStatus) -> String {
-    let mut t = format!("HA Desktop: {}", status.text);
-    if let Some(p) = &status.paused {
-        t.push_str(&format!("\n{p}"));
-    }
-    t
-}
+type Actions = Arc<Mutex<HashMap<MenuId, TrayAction>>>;
 
-struct Items {
-    status: MenuItem,
-    paused: MenuItem,
-    pause: Submenu,
-    resume: MenuItem,
-}
-
-impl Items {
-    fn apply(&self, s: &TrayStatus) {
-        self.status.set_text(&s.text);
-        self.paused.set_text(s.paused.as_deref().unwrap_or("Notifications on"));
-        self.pause.set_enabled(s.paused.is_none());
-        self.resume.set_enabled(s.paused.is_some());
+/// Builds the menu for a status and records which item does what.
+fn build_menu(s: &TrayStatus, actions: &Actions) -> Menu {
+    let menu = Menu::new();
+    let mut map = HashMap::new();
+    let _ = menu.append(&MenuItem::new(&s.text, false, None));
+    for section in &s.sections {
+        let _ = menu.append(&PredefinedMenuItem::separator());
+        let _ = menu.append(&MenuItem::new(&section.title, false, None));
+        for (id, label, enabled) in &section.items {
+            let item = MenuItem::new(format!("    {label}"), *enabled, None);
+            map.insert(item.id().clone(), TrayAction::Plugin { plugin: section.plugin.clone(), item: id.clone() });
+            let _ = menu.append(&item);
+        }
     }
+    let _ = menu.append(&PredefinedMenuItem::separator());
+    let open = MenuItem::new("Open HA Desktop", true, None);
+    map.insert(open.id().clone(), TrayAction::Open);
+    let _ = menu.append(&open);
+    let quit = MenuItem::new("Quit HA Desktop", true, None);
+    map.insert(quit.id().clone(), TrayAction::Quit);
+    let _ = menu.append(&quit);
+    *actions.lock().unwrap() = map;
+    menu
 }
 
 pub fn spawn(on_action: impl Fn(TrayAction) + Send + Sync + 'static, initial: TrayStatus) -> Option<Tray> {
@@ -98,38 +101,14 @@ fn run(
     on_action: impl Fn(TrayAction) + Send + Sync + 'static,
     initial: TrayStatus,
 ) {
-    let status = MenuItem::new(&initial.text, false, None);
-    let paused = MenuItem::new("Notifications on", false, None);
-    let open = MenuItem::new("Open HA Desktop", true, None);
-    let p_hour = MenuItem::new("1 hour", true, None);
-    let p_tomorrow = MenuItem::new("Until tomorrow", true, None);
-    let p_resumed = MenuItem::new("Until I resume", true, None);
-    let pause = Submenu::with_items("Pause notifications", true, &[&p_hour, &p_tomorrow, &p_resumed]).expect("menu");
-    let resume = MenuItem::new("Resume notifications", false, None);
-    let quit = MenuItem::new("Quit HA Desktop", true, None);
-    let menu = Menu::new();
-    let built = menu.append_items(&[
-        &status,
-        &paused,
-        &PredefinedMenuItem::separator(),
-        &open,
-        &pause,
-        &resume,
-        &PredefinedMenuItem::separator(),
-        &quit,
-    ]);
-    let items = Items { status, paused, pause, resume };
-    items.apply(&initial);
-
-    let tray: TrayIcon = match built.map_err(|e| e.to_string()).and_then(|_| {
-        TrayIconBuilder::new()
-            .with_menu(Box::new(menu))
-            .with_menu_on_left_click(false)
-            .with_tooltip(tooltip(&initial))
-            .with_icon(icon(&initial).expect("icon"))
-            .build()
-            .map_err(|e| e.to_string())
-    }) {
+    let actions: Actions = Arc::default();
+    let tray: TrayIcon = match TrayIconBuilder::new()
+        .with_menu(Box::new(build_menu(&initial, &actions)))
+        .with_menu_on_left_click(false)
+        .with_tooltip(format!("HA Desktop: {}", initial.text))
+        .with_icon(icon(&initial).expect("icon"))
+        .build()
+    {
         Ok(t) => t,
         Err(e) => {
             warn!("tray icon could not be created: {e}");
@@ -138,19 +117,13 @@ fn run(
         }
     };
 
-    let ids = [
-        (open.id().clone(), TrayAction::Open),
-        (p_hour.id().clone(), TrayAction::Pause(PauseChoice::OneHour)),
-        (p_tomorrow.id().clone(), TrayAction::Pause(PauseChoice::UntilTomorrow)),
-        (p_resumed.id().clone(), TrayAction::Pause(PauseChoice::UntilResumed)),
-        (items.resume.id().clone(), TrayAction::Resume),
-        (quit.id().clone(), TrayAction::Quit),
-    ];
-    let on_action = std::sync::Arc::new(on_action);
+    let on_action = Arc::new(on_action);
     let on_menu = on_action.clone();
-    MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: MenuEvent| {
-        if let Some((_, action)) = ids.iter().find(|(id, _)| *id == e.id) {
-            on_menu(*action);
+    let menu_actions = actions.clone();
+    MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| {
+        let action = menu_actions.lock().unwrap().get(&e.id).cloned();
+        if let Some(a) = action {
+            on_menu(a);
         }
     })));
     TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
@@ -174,9 +147,9 @@ fn run(
             while let Ok(cmd) = rx.try_recv() {
                 match cmd {
                     Cmd::Update(s) => {
-                        items.apply(&s);
+                        tray.set_menu(Some(Box::new(build_menu(&s, &actions))));
                         let _ = tray.set_icon(icon(&s));
-                        let _ = tray.set_tooltip(Some(tooltip(&s)));
+                        let _ = tray.set_tooltip(Some(format!("HA Desktop: {}", s.text)));
                     }
                     Cmd::Quit => break 'outer,
                 }

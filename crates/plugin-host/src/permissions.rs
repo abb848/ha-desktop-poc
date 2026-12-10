@@ -7,7 +7,10 @@
 //! - `ha.call:<domain>.<service>[@<patterns>]`: call this service, only on these targets. Without
 //!   `@`, the service may only be called without a target.
 //! - `ha.events:state_changed`: receive state changes of entities it may read.
-//! - `notify.show`, `ui.pages`, `ui.tray`.
+//! - `notify.show`: ask the notifications plugin to show a notification.
+//! - `notify.receive`: receive notifications for this desktop (the notifications plugin).
+//! - `notify.display`: show notifications as toasts or in the popup (the notifications plugin).
+//! - `ui.pages`, `ui.tray`.
 //!
 //! Logging and plugin storage are always allowed.
 
@@ -19,6 +22,8 @@ pub enum Permission {
     Call { service: String, targets: Vec<Pattern> },
     StateEvents,
     NotifyShow,
+    NotifyReceive,
+    NotifyDisplay,
     UiPages,
     UiTray,
 }
@@ -95,6 +100,8 @@ impl Permission {
             }
             "ha.events" if arg == "state_changed" => Ok(Permission::StateEvents),
             "notify.show" if arg.is_empty() => Ok(Permission::NotifyShow),
+            "notify.receive" if arg.is_empty() => Ok(Permission::NotifyReceive),
+            "notify.display" if arg.is_empty() => Ok(Permission::NotifyDisplay),
             "ui.pages" if arg.is_empty() => Ok(Permission::UiPages),
             "ui.tray" if arg.is_empty() => Ok(Permission::UiTray),
             _ => Err(format!("unknown permission {raw:?}")),
@@ -110,6 +117,8 @@ impl Permission {
             Permission::Call { service, targets } => format!("Run the {service} action on {}", list(targets)),
             Permission::StateEvents => "Be told when entities it can read change".into(),
             Permission::NotifyShow => "Show notifications".into(),
+            Permission::NotifyReceive => "Receive the notifications Home Assistant sends to this desktop".into(),
+            Permission::NotifyDisplay => "Show notification popups and Windows notifications".into(),
             Permission::UiPages => "Add pages to the HA Desktop window".into(),
             Permission::UiTray => "Add items to the tray menu".into(),
         }

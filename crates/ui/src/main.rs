@@ -406,10 +406,6 @@ fn engine_send(webview: tauri::Webview, msg: UiToEngine, shared: tauri::State<'_
                 | UiToEngine::SignInToken { .. }
                 | UiToEngine::CancelSignIn
                 | UiToEngine::SignOut
-                | UiToEngine::UpdateNotifications { .. }
-                | UiToEngine::PauseNotifications { .. }
-                | UiToEngine::ResumeNotifications
-                | UiToEngine::TestNotification
                 | UiToEngine::PluginUiAction { .. }
                 | UiToEngine::PluginSetEnabled { .. }
                 | UiToEngine::PluginApprove { .. }

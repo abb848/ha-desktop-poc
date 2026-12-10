@@ -87,6 +87,7 @@ def main():
         "source": "local build", "requested": MANIFEST["permissions"], "granted": [], "enabled": True,
         "settings": {"entity": ENTITY, "forbidden": forbidden},
     }))
+    p2.sideload_notifications(DATA, {"style": "native"})
     results["wasm_bytes"] = WASM.stat().st_size
 
     eng = p2.Engine()
@@ -133,14 +134,19 @@ def main():
         s = eng.wait(lambda s: any("refused" in l and "lock.unlock" in l for l in plugin(s)["log"]), 10, "refusal in log")
         step("disallowed action is refused", True, next(l for l in plugin(s)["log"] if "lock.unlock" in l))
 
+        # A plugin's notification goes through the notifications plugin.
+        eng.send({"type": "plugin_ui_action", "plugin": "rust-test", "page": "main", "widget": "notify", "toggled": None})
+        s = eng.wait(lambda s: p2.notify_recent(s) and "Rust test plugin" in p2.notify_recent(s)[0], 10, "plugin notification")
+        step("a plugin's notification is shown by the notifications plugin", True, p2.notify_recent(s)[0])
+
         # Crash: plugin failed, engine fine.
         eng.send({"type": "plugin_ui_action", "plugin": "rust-test", "page": "main", "widget": "crash", "toggled": None})
         s = eng.wait(lambda s: plugin(s)["status"] == "failed", 15, "failed after crash")
         p = plugin(s)
         step("a plugin that traps is disabled", not p["pages"], p["error"])
-        eng.send({"type": "test_notification"})
-        s = eng.wait(lambda s: s["notifications"]["recent"], 5, "notification")
-        step("engine and notifications keep working", s["ha"]["status"] == "connected" and s["notifications"]["recent"][0]["title"] == "Test notification")
+        eng.send({"type": "plugin_ui_action", "plugin": p2.NOTIFY_ID, "page": "main", "widget": "test", "toggled": None})
+        s = eng.wait(lambda s: p2.notify_recent(s) and "test notification" in p2.notify_recent(s)[0], 10, "test notification")
+        step("engine and other plugins keep working", s["ha"]["status"] == "connected", p2.notify_recent(s)[0])
 
         # Restart it, then hang.
         eng.send({"type": "plugin_set_enabled", "plugin": "rust-test", "enabled": False})

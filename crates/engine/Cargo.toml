@@ -12,7 +12,7 @@ path = "src/main.rs"
 [dependencies]
 ipc.workspace = true
 ha-client = { path = "../ha-client" }
-module-notifications = { path = "../modules/notifications" }
+notify-display = { path = "../display" }
 plugin-host = { path = "../plugin-host" }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 open = "5"

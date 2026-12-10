@@ -1,7 +1,7 @@
 //! Tray icon, drawn by the engine itself (no browser engine). Placeholder look: a coloured
-//! circle showing the connection status. Platform code is in the submodules.
-
-use ipc::PauseChoice;
+//! circle showing the connection status. The menu has the app's items (status, Open, Quit)
+//! and a titled section per plugin that added tray items (`ui.tray`).
+//! Platform code is in the submodules.
 
 #[cfg(windows)]
 mod windows;
@@ -14,12 +14,12 @@ mod other;
 pub use self::other::{Tray, spawn};
 
 /// What the user picked in the tray.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum TrayAction {
     Open,
-    Pause(PauseChoice),
-    Resume,
     Quit,
+    /// A plugin's tray item.
+    Plugin { plugin: String, item: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,12 +30,19 @@ pub enum TrayColor {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TraySection {
+    pub plugin: String,
+    pub title: String,
+    /// (id, label, enabled)
+    pub items: Vec<(String, String, bool)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrayStatus {
     pub color: TrayColor,
     /// First menu line and tooltip, for example "Connected to Home Assistant".
     pub text: String,
-    /// "Notifications paused until 19:20", if paused.
-    pub paused: Option<String>,
+    pub sections: Vec<TraySection>,
 }
 
 /// A 32x32 RGBA placeholder icon: a filled circle in the status colour with a white ring.

@@ -1,17 +1,13 @@
 [package]
-name = "module-notifications"
-description = "Built-in notifications module: shows notifications sent from Home Assistant"
+name = "notify-display"
+description = "Notification display service: native OS notifications and the custom popup (drawn natively)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
 ipc.workspace = true
-plugin-host = { path = "../../plugin-host" }
-serde_json.workspace = true
-serde.workspace = true
 tracing.workspace = true
-chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 slint = { version = "1.19", default-features = false, features = ["std", "backend-winit", "renderer-software", "compat-1-2", "unstable-winit-030"] }
 
 [build-dependencies]

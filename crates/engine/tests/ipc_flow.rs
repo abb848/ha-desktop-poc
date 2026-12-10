@@ -83,7 +83,9 @@ async fn ui_session_settings_modules_and_quit() {
     let (mut r, mut w) = connect_as(Role::Ui).await;
     assert!(matches!(next(&mut r).await, EngineToUi::Welcome { .. }));
     let first = next_state(&mut r).await;
-    assert!(first.modules.iter().any(|m| m.id == "notifications" && m.enabled));
+    // Only the HA UI is built in; notifications is a plugin.
+    assert_eq!(first.modules.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["ha-ui"]);
+    assert!(first.plugins.is_empty());
 
     // Only one ui process may be connected.
     let (mut r2, _w2) = connect_as(Role::Ui).await;
@@ -105,12 +107,6 @@ async fn ui_session_settings_modules_and_quit() {
     w.send(&UiToEngine::SetModuleEnabled { id: "ha-ui".into(), enabled: false }).await.unwrap();
     state_where(&mut r, |s| !s.modules.iter().find(|m| m.id == "ha-ui").unwrap().enabled).await;
 
-    // Pausing notifications is saved; a local test notification is not shown while paused.
-    w.send(&UiToEngine::PauseNotifications { pause: ipc::PauseChoice::UntilResumed }).await.unwrap();
-    state_where(&mut r, |s| s.notifications.paused.is_some()).await;
-    w.send(&UiToEngine::TestNotification).await.unwrap();
-    let s = state_where(&mut r, |s| !s.notifications.recent.is_empty()).await;
-    assert_eq!(s.notifications.recent[0].outcome, "paused");
 
     // A second launch reaches the running engine (single instance); --quit stops it.
     let status = Command::new(EXE).arg("--quit").env(ipc::PROFILE_ENV, &profile).stderr(Stdio::null()).status().unwrap();

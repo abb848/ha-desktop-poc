@@ -6,7 +6,7 @@ members = [
     "crates/ipc",
     "crates/plugin-host",
     "crates/ha-client",
-    "crates/modules/notifications",
+    "crates/display",
     "crates/modules/ha-ui",
 ]
 

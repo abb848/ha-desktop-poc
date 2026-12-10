@@ -33,18 +33,14 @@ pub enum UiToEngine {
     SignInToken { token: String },
     CancelSignIn,
     SignOut,
-    UpdateNotifications { patch: NotificationsPatch },
-    PauseNotifications { pause: PauseChoice },
-    ResumeNotifications,
-    /// Show a local test notification in the current style (no HA involved).
-    TestNotification,
     /// The custom popup shows these notifications (rendered and visible).
     PopupShown { ids: Vec<String>, cold: bool },
     /// The HA UI module's page finished loading the HA frontend, `ms` after the main window
     /// was asked to open (or after the page was first shown, if the window was already open).
     HaUiLoaded { ms: f64, window_cold: bool },
-    /// A button was pressed or a toggle changed on a plugin page.
-    PluginUiAction { plugin: String, page: String, widget: String, toggled: Option<bool> },
+    /// A button was pressed, a toggle changed (`toggled`) or a number or choice changed (`value`)
+    /// on a plugin page.
+    PluginUiAction { plugin: String, page: String, widget: String, toggled: Option<bool>, value: Option<String> },
     PluginSetEnabled { plugin: String, enabled: bool },
     /// Approve all the permissions the plugin asks for.
     PluginApprove { plugin: String },
@@ -91,7 +87,6 @@ pub struct AppState {
     pub settings: SettingsView,
     pub modules: Vec<ModuleInfo>,
     pub ha: HaView,
-    pub notifications: NotificationsView,
     pub plugins: Vec<PluginView>,
     /// Entity ids known from HA (only while plugins are installed), for settings pickers.
     pub entity_ids: Vec<String>,
@@ -180,54 +175,6 @@ pub enum HaStatus {
     Error,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum NotificationStyle {
-    #[default]
-    Native,
-    Custom,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PauseChoice {
-    OneHour,
-    UntilTomorrow,
-    UntilResumed,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct NotificationsView {
-    pub style: NotificationStyle,
-    pub popup_take_focus: bool,
-    pub popup_always_on_top: bool,
-    /// Seconds each popup notification stays; 0 = until closed.
-    pub popup_seconds: u32,
-    /// None: not paused. Otherwise a plain-text description ("until 17:45", "until resumed").
-    pub paused: Option<String>,
-    /// Most recent first, received while the engine runs.
-    pub recent: Vec<RecentNotification>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct NotificationsPatch {
-    pub style: Option<NotificationStyle>,
-    pub popup_take_focus: Option<bool>,
-    pub popup_always_on_top: Option<bool>,
-    pub popup_seconds: Option<u32>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RecentNotification {
-    pub id: String,
-    /// Local time, for display.
-    pub received: String,
-    pub title: Option<String>,
-    pub message: String,
-    /// What happened: "native", "custom", "paused", "error: ...".
-    pub outcome: String,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PopupView {
     pub items: Vec<PopupItem>,
@@ -256,6 +203,9 @@ pub struct PluginView {
     pub description: String,
     /// Where it was installed from (repo URL), if known.
     pub source: Option<String>,
+    /// Shipped with the app (next to its executable): can be switched off, not removed.
+    #[serde(default)]
+    pub shipped: bool,
     pub status: PluginStatus,
     /// Why it failed, in plain text.
     pub error: Option<String>,
@@ -315,6 +265,9 @@ pub enum PluginWidget {
     Value { label: String, value: String },
     Toggle { id: String, label: String, on: bool, enabled: bool },
     Button { id: String, label: String, enabled: bool },
+    Number { id: String, label: String, value: i32, min: i32, max: i32, unit: String },
+    /// `options` are (value, label) pairs.
+    Choice { id: String, label: String, options: Vec<(String, String)>, selected: String },
     List { items: Vec<String> },
 }
 

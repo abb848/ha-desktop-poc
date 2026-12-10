@@ -86,10 +86,11 @@ impl Engine {
             name: self.settings.current.desktop_name.clone(),
             platform: std::env::consts::OS.to_string(),
             app_version: env!("CARGO_PKG_VERSION").to_string(),
-            subscribe_notifications: self.module_enabled("notifications"),
+            subscribe_notifications: self.plugins.wants_notifications(),
             subscribe_states: self.plugins.wants_states(),
         };
         self.ha_states_subscribed = config.subscribe_states;
+        self.ha_notifications_subscribed = config.subscribe_notifications;
         let (tx, mut rx) = mpsc::unbounded_channel();
         let handle = ha_client::spawn(config, tx);
         let generation = self.ha.generation;

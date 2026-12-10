@@ -1,5 +1,5 @@
-//! Registry of built-in modules. In phase 0 modules have no behaviour yet: only their
-//! on/off state is kept, so the module manager can be built and tested.
+//! Built-in modules. Only the HA UI module ships with the app (it needs the ui process's
+//! webview); everything else, including notifications, is a plugin installed from GitHub.
 
 use std::collections::BTreeMap;
 
@@ -13,12 +13,6 @@ pub struct BuiltinModule {
 }
 
 pub const BUILTIN: &[BuiltinModule] = &[
-    BuiltinModule {
-        id: "notifications",
-        name: "Notifications",
-        description: "Shows notifications sent from Home Assistant.",
-        enabled_by_default: true,
-    },
     BuiltinModule {
         id: "ha-ui",
         name: "Home Assistant UI",

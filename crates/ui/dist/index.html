@@ -11,7 +11,6 @@
     <div class="brand">HA Desktop</div>
     <ul id="nav-modules"></ul>
     <ul>
-      <li><button data-page="modules" class="nav-item">Modules</button></li>
       <li><button data-page="plugins" class="nav-item">Plugins</button></li>
       <li><button data-page="settings" class="nav-item">Settings</button></li>
     </ul>
@@ -27,12 +26,6 @@
 
     <section id="page-loading" class="page">
       <p class="muted">Connecting to the engine…</p>
-    </section>
-
-    <section id="page-modules" class="page" hidden>
-      <h1>Modules</h1>
-      <p class="muted">Switch built-in modules on or off.</p>
-      <ul id="module-list" class="cards"></ul>
     </section>
 
     <section id="page-settings" class="page" hidden>
@@ -79,34 +72,6 @@
       <p class="muted small" id="about"></p>
     </section>
 
-    <section id="page-notifications" class="page" hidden>
-      <h1>Notifications</h1>
-      <p class="muted" id="notify-target"></p>
-      <h2>Style</h2>
-      <label class="row"><input type="radio" name="style" value="native"> Native (Windows notifications)</label>
-      <label class="row"><input type="radio" name="style" value="custom"> Custom popup (separate from other apps)</label>
-      <div id="popup-options" class="indent">
-        <label class="row"><input id="popup_take_focus" type="checkbox"> Popup takes focus</label>
-        <label class="row"><input id="popup_always_on_top" type="checkbox"> Popup always on top</label>
-        <label class="row">Close each notification after
-          <input id="popup_seconds" type="number" min="0" max="3600" step="1" class="num"> seconds</label>
-        <span class="hint">0 keeps it until you close it.</span>
-      </div>
-      <div class="row"><button id="test-notification" type="button">Show a test notification</button></div>
-
-      <h2>Pause</h2>
-      <p id="pause-status" class="muted"></p>
-      <div class="row">
-        <button type="button" class="pause" data-pause="one_hour">1 hour</button>
-        <button type="button" class="pause" data-pause="until_tomorrow">Until tomorrow</button>
-        <button type="button" class="pause" data-pause="until_resumed">Until I resume</button>
-        <button type="button" id="resume" hidden>Resume</button>
-      </div>
-
-      <h2>Recent</h2>
-      <ul id="recent" class="recent"></ul>
-    </section>
-
     <section id="page-ha-ui" class="page" hidden>
       <div id="ha-frame"><p class="muted" id="ha-frame-message">Loading Home Assistant…</p></div>
     </section>
@@ -114,6 +79,8 @@
     <section id="page-plugins" class="page" hidden>
       <h1>Plugins</h1>
       <p class="muted">Plugins run in a sandbox and can only do what you approve here.</p>
+      <h2>Built in</h2>
+      <ul id="module-list" class="cards"></ul>
       <h2>Add plugins from a GitHub repository</h2>
       <form id="repo-form" class="row">
         <input id="repo-url" type="text" placeholder="https://github.com/owner/repo" autocomplete="off" class="grow">

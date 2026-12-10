@@ -19,7 +19,6 @@ pub struct Settings {
     pub theme: ipc::Theme,
     /// Module id -> enabled. Missing entries use the module's default.
     pub modules: BTreeMap<String, bool>,
-    pub notifications: module_notifications::NotificationSettings,
 }
 
 impl Default for Settings {
@@ -32,7 +31,6 @@ impl Default for Settings {
             keep_ui_ready: false,
             theme: ipc::Theme::System,
             modules: BTreeMap::new(),
-            notifications: Default::default(),
         }
     }
 }
