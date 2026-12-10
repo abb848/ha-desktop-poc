@@ -1,6 +1,6 @@
 """Run the Python demo plugin (sideloaded) in a separate profile against a real HA and check it works.
 
-    python scripts/check-python-plugin.py --url http://192.168.2.181 --username demo --password demo \
+    python scripts/check-python-plugin.py --url http://192.168.2.181 --username <user> --password <password> \
         --wasm ../ha-desktop-poc-demo-plugin/dist/demo_quick_toggle.wasm
 
 Prints load time (first start, compile, and with the compiled-code cache), engine memory, and whether

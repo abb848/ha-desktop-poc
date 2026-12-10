@@ -7,7 +7,7 @@ styles, checks reconnect after an HA restart, credential storage, and revoke.
 Needs the integration installed and set up in HA, and an admin account for the script's
 own calls (sending notifications, restarting HA, pressing the revoke button).
 
-    python scripts/live-phase2.py --url http://192.168.2.181 --username demo --password demo
+    python scripts/live-phase2.py --url http://192.168.2.181 --username <user> --password <password>
 
 Results: target/live-phase2.json. Stdlib only.
 """

@@ -6,7 +6,7 @@ plugin that traps (or hangs) is disabled without affecting anything else.
 
     cargo build --release
     cd test-plugins/rust-test; cargo build --release --target wasm32-wasip2; cd ../..
-    python scripts/live-phase4.py --url http://192.168.2.181 --username demo --password demo
+    python scripts/live-phase4.py --url http://192.168.2.181 --username <user> --password <password>
 
 Needs the toggle helper "Plugin test switch" (`input_boolean.plugin_test_switch`) in HA.
 Results: target/live-phase4.json.
