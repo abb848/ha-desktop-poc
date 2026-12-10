@@ -21,8 +21,8 @@ Related repos:
 | 0 | Skeleton: engine and ui processes, IPC, single instance, main window, measurements | done |
 | 1 | Home Assistant integration (separate repo) | done |
 | 2 | HA connection, browser sign-in, notifications module (native and custom popup) | done |
-| 3 | HA UI module | next |
-| 4 | Plugin API (WIT) and Wasm plugin host | |
+| 3 | HA UI module (HA frontend in the main window) | done |
+| 4 | Plugin API (WIT) and Wasm plugin host | next |
 | 5 | Plugin install from GitHub, Python demo plugin | |
 | 6 | Linux check and write-up | |
 

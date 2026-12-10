@@ -435,9 +435,16 @@ impl Engine {
             UiToEngine::TestNotification => self.test_notification(),
             UiToEngine::PopupShown { ids, cold } if role == Some(Role::Ui) => self.on_popup_shown(ids, cold),
             UiToEngine::HaUiLoaded { ms, window_cold } if role == Some(Role::Ui) => {
-                // Measure from the open request (the click), like main_window_open.
-                let ms = self.last_open_request.take().map(|t| t.elapsed().as_secs_f64() * 1000.0).unwrap_or(ms);
-                metrics::record(&self.paths.metrics_file(), "ha_ui_loaded", ms, json!({ "window_cold": window_cold }));
+                // Measure from the open request (the click), like main_window_open. Only right after
+                // an open: a view recreated later (module switched back on) is not an open time.
+                let since_open = self.last_open_request.take().map(|t| t.elapsed());
+                match since_open {
+                    Some(d) if d < Duration::from_secs(10) => {
+                        let ms = d.as_secs_f64() * 1000.0;
+                        metrics::record(&self.paths.metrics_file(), "ha_ui_loaded", ms, json!({ "window_cold": window_cold }));
+                    }
+                    _ => debug!(ms, "HA UI view loaded outside a window open"),
+                }
             }
             UiToEngine::DismissPopupItem { id: item } => self.dismiss_popup_item(&item),
             UiToEngine::ClearPopup => self.clear_popup(),

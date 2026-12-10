@@ -324,3 +324,31 @@ Each entry: what, why, alternatives. Newest phase last.
   desktop to accept inbound connections, which the architecture rules out. Desktops are identified by their device
   in HA (named after the hostname), and revoked from there. To check: exactly where HA shows the client id, and
   whether a fixed public `https://` client id page (with app name) is worth it.
+
+## Phase 3
+
+### P3-1. HA frontend in a child webview, not an iframe
+
+- **What:** the HA UI module's page is a second webview (Tauri multi-webview, `unstable` feature) placed over the
+  content area of the main window, loading the HA address directly. The app's page reports where the HA area is
+  (and when it's hidden); the ui process moves, shows or hides the view. Switching the module off or clearing the
+  address closes the view.
+- **Why:** HA sends `X-Frame-Options: SAMEORIGIN`, so an iframe would need users to change their HA config. A
+  separate webview also keeps HA's page and the app's page apart.
+- **Security:** the HA view is remote, untrusted content. No capability lists it, so it can't call app commands.
+  Navigation is limited to the HA address (links elsewhere do nothing for now; opening them in the system browser
+  is a later improvement).
+- **Gotcha:** once the main window holds two webviews it is no longer a Tauri `WebviewWindow`. Code must look it
+  up as a `Window` and commands must take the calling `Webview` (found in testing with the owner).
+
+### P3-2. Login in the HA view
+
+- **What:** the HA frontend signs in by itself inside the view (design 9.1). Its login is kept by WebView2's
+  storage in the app's data folder, so it survives restarts. Sharing the engine's login with the frontend is still
+  open decision 5.
+
+### P3-3. The window opens on Home Assistant
+
+- **What:** when the HA UI module is on and an address is set, the main window opens on the HA page. Otherwise on
+  Settings (not connected) or Modules.
+- **Why:** design 1/reasoning 1: "install it, and HA opens inside the app".

@@ -40,7 +40,7 @@ Definitions:
 | ui process memory, main window open | record | **102 MB** (152 MB private bytes), 7 processes | 0 |
 | ui process memory, hidden with "keep UI ready" | record | **87 MB** (140 MB private bytes) with the main window preloaded; **94 MB** (168 MB) with main window and popup preloaded (phase 2) | 0, 2 |
 | ui process memory, custom popup open | record | **94 MB** (152 MB private bytes), 7 processes | 2 |
-| Main window open with the HA UI page | 2 s upper limit | phase 3 | 3 |
+| Main window open with the HA UI page (click to HA frontend loaded) | 2 s upper limit | **941 ms** first open after engine start; **555 ms** reopen with the ui process closed; window itself usable at 815 / 436 ms | 3 |
 | Demo plugin load time and memory | record | phase 5 | 5 |
 
 Phase 0 acceptance checks (all passed in the script run):
@@ -101,3 +101,17 @@ way (same PC, service call to popup shown):
 | 2 to 5 | 10 to 11 ms | 7 to 8 ms |
 
 The window is created hidden at engine start, so the first popup costs the same as the others.
+## Phase 3: HA UI module
+
+Owner's run on the same PC against the demo HA (2026.12.1), HA frontend already logged in ("Keep me logged in").
+Times from the open request (tray click) to the window shown with its page rendered (`main_window_open`), and to
+the HA view's page load finishing (`ha_ui_loaded`):
+
+| Case | Window usable | HA frontend loaded |
+|---|---|---|
+| First open after the engine started (ui process cold) | 815 ms | 941 ms |
+| Reopen, ui process closed in between | 436 ms | 555 ms |
+| Test copy, separate profile, cold | 752 ms | 970 ms |
+
+"Loaded" is the webview's page-load event for HA's page; HA's frontend then fills in its dashboard over the open
+WebSocket, which was instant to the eye on the LAN.
